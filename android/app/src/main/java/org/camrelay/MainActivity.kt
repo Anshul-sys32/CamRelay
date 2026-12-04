@@ -31,14 +31,19 @@ class MainActivity : Activity() {
     private lateinit var scanQr: Button
     private lateinit var savedButton: Button
     private lateinit var forgetButton: Button
+    private var lastActive: Boolean? = null
+    private fun refreshPairingButtons() {
+        val available=!RelayService.active && PairingStore.load(this)!=null
+        savedButton.isEnabled=available
+        forgetButton.isEnabled=available
+    }
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
             status.text = RelayService.status
             start.isEnabled = !RelayService.active
             scanQr.isEnabled = !RelayService.active
-            savedButton.isEnabled = !RelayService.active && PairingStore.load(this@MainActivity)!=null
-            forgetButton.isEnabled = savedButton.isEnabled
+            if(lastActive!=RelayService.active){lastActive=RelayService.active;refreshPairingButtons()}
             handler.postDelayed(this, 500)
         }
     }
@@ -81,7 +86,7 @@ class MainActivity : Activity() {
         };body.addView(this) }
         forgetButton=Button(this).apply { text="Forget saved credentials on phone";setOnClickListener {
             if(PairingStore.clear(this@MainActivity)){pin.text.clear();token.text.clear()
-                Toast.makeText(this@MainActivity,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show()}
+                Toast.makeText(this@MainActivity,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show();refreshPairingButtons()}
         };body.addView(this) }
         remember=CheckBox(this).apply{text="Remember PC and reconnect after network interruptions";isChecked=true;body.addView(this)}
         fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; body.addView(this) }
@@ -114,7 +119,7 @@ class MainActivity : Activity() {
             val verifiedPin=pin.text.toString().trim().lowercase()
             val saved=PairingStore.load(this@MainActivity)
             putExtra("token", supplied); putExtra("modes", mask); putExtra("front", front.isChecked)
-            putExtra("resume",saved?.token==supplied&&saved.pin==verifiedPin)
+            putExtra("resume",saved!=null&&saved.token==supplied&&saved.pin==verifiedPin)
             putExtra("remember",remember.isChecked)
         }
         try { startForegroundService(intent) }
@@ -182,6 +187,6 @@ class MainActivity : Activity() {
             nearby.addView(TextView(this).apply { text = "Discovery paused. Manual IP remains available." })
         }
     }
-    override fun onResume() { super.onResume(); handler.post(refresh); startDiscovery() }
+    override fun onResume() { super.onResume(); lastActive=null;handler.post(refresh); startDiscovery() }
     override fun onPause() { stopDiscovery(); handler.removeCallbacks(refresh); super.onPause() }
 }
