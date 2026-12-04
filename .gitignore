@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+node_modules/
+target/
+.gradle/
+local.properties
+**/build/
+.idea/
