@@ -31,6 +31,8 @@ class MainActivity : Activity() {
     private lateinit var scanQr: Button
     private lateinit var savedButton: Button
     private lateinit var forgetButton: Button
+    private lateinit var advanced:LinearLayout
+    private lateinit var advancedToggle:Button
     private var lastActive: Boolean? = null
     private var lastSwitching=false
     private lateinit var applyModes:Button
@@ -62,20 +64,24 @@ class MainActivity : Activity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32) }
+        fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(16),dp(20),dp(24)) }
+        fun section(title:String){body.addView(TextView(this).apply{text=title;textSize=19f;setTypeface(typeface,android.graphics.Typeface.BOLD);setPadding(0,dp(20),0,dp(6))})}
         val scroll = ScrollView(this).apply { addView(body) }
         setContentView(scroll)
-        body.addView(TextView(this).apply { text = "CamRelay"; textSize = 30f })
-        fun field(label: String, secret: Boolean = false): EditText {
-            body.addView(TextView(this).apply { text = label })
+        body.addView(TextView(this).apply { text = "CamRelay"; textSize = 30f;setTypeface(typeface,android.graphics.Typeface.BOLD) })
+        body.addView(TextView(this).apply{text="Your phone. Your camera, mic and speaker.";textSize=15f})
+        fun field(label: String, secret: Boolean = false, container:LinearLayout=body): EditText {
+            container.addView(TextView(this).apply { text = label })
             return EditText(this).apply {
                 isSingleLine = true
                 inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 isSaveEnabled = false
-                body.addView(this)
+                container.addView(this)
             }
         }
-        body.addView(TextView(this).apply { text = "Nearby computers (unverified)"; textSize = 19f })
+        section("1. Find your computer")
+        body.addView(TextView(this).apply { text = "Nearby devices are unverified until securely paired." })
         body.addView(CheckBox(this).apply {
             text = "Discover computers on local network"; isChecked = true
             setOnCheckedChangeListener { _, enabled ->
@@ -84,9 +90,17 @@ class MainActivity : Activity() {
             }
         })
         nearby = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; body.addView(this) }
-        host = field("Computer LAN IPv4 or hostname (manual fallback)")
-        pin = field("SHA-256 certificate pin")
-        token = field("Pairing token", true)
+        section("2. Pair securely")
+        advancedToggle=Button(this).apply{text="Show manual connection";body.addView(this)}
+        advanced=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=android.view.View.GONE;body.addView(this)}
+        advancedToggle.setOnClickListener{
+            val visible=advanced.visibility!=android.view.View.VISIBLE
+            advanced.visibility=if(visible)android.view.View.VISIBLE else android.view.View.GONE
+            advancedToggle.text=if(visible)"Hide manual connection" else "Show manual connection"
+        }
+        host = field("Computer LAN IPv4 or hostname",container=advanced)
+        pin = field("SHA-256 certificate pin",container=advanced)
+        token = field("Pairing token",true,advanced)
         scanQr=Button(this).apply { text="Scan PC pairing QR"; setOnClickListener {
             if(!RelayService.active) IntentIntegrator(this@MainActivity).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
                 .setPrompt("Scan the QR on your CamRelay PC").setBeepEnabled(false).setOrientationLocked(false).initiateScan()
@@ -102,7 +116,8 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show();refreshPairingButtons()}
         };body.addView(this) }
         remember=CheckBox(this).apply{text="Remember PC and reconnect after network interruptions";isChecked=true;body.addView(this)}
-        fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; body.addView(this) }
+        section("3. Choose media")
+        fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; minHeight=dp(48);body.addView(this) }
         mic = option("Microphone to PC", true)
         cam = option("Camera to PC", true)
         speaker = option("PC audio to phone")
@@ -110,7 +125,8 @@ class MainActivity : Activity() {
         start = Button(this).apply { text = "Connect"; setOnClickListener { requestStart() }; body.addView(this) }
         applyModes=Button(this).apply { text="Apply modes to active connection";isEnabled=false;setOnClickListener{requestModeChange()};body.addView(this) }
         body.addView(Button(this).apply { text = "Stop streaming"; setOnClickListener { stopService(Intent(this@MainActivity, RelayService::class.java)) } })
-        status = TextView(this).apply { textSize = 16f; body.addView(this) }
+        section("Session status")
+        status = TextView(this).apply { textSize = 16f;setTypeface(typeface,android.graphics.Typeface.BOLD);body.addView(this) }
         body.addView(TextView(this).apply { text = "Streaming remains active when you leave this screen. Use the persistent notification to stop. Verify the certificate pin directly on your computer." })
     }
     private fun requestModeChange(){
@@ -133,7 +149,8 @@ class MainActivity : Activity() {
         if (mask == 0 || host.text.toString().trim().isEmpty() ||
             !pin.text.toString().trim().matches(Regex("[0-9a-fA-F]{64}")) ||
             !token.text.toString().trim().matches(Regex("[0-9a-fA-F]{48}"))) {
-            Toast.makeText(this,"Enter host, pin, token and select a mode",Toast.LENGTH_LONG).show(); return
+            advanced.visibility=android.view.View.VISIBLE;advancedToggle.text="Hide manual connection"
+            Toast.makeText(this,"Scan a pairing QR or enter host, pin and token; select a mode",Toast.LENGTH_LONG).show(); return
         }
         val needed = mutableListOf<String>()
         if (mic.isChecked) needed.add(Manifest.permission.RECORD_AUDIO)
@@ -202,7 +219,8 @@ class MainActivity : Activity() {
                             if(RelayService.active)return@setOnClickListener
                             if (host.text.toString() != device.host) { pin.text.clear(); token.text.clear() }
                             host.setText(device.host)
-                            Toast.makeText(this@MainActivity,"Verify the pin and enter the pairing token shown on PC.",Toast.LENGTH_LONG).show()
+                            advanced.visibility=android.view.View.VISIBLE;advancedToggle.text="Hide manual connection"
+                            Toast.makeText(this@MainActivity,"Scan the PC QR or enter its verified pin and token.",Toast.LENGTH_LONG).show()
                         }
                     })
                 }

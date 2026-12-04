@@ -325,7 +325,7 @@ class Window : public QWidget {
     void begin(){
         if(!QSslSocket::supportsSsl()){updateStatus("TLS backend unavailable");return;}
         QFile cf(certificate->text()),kf(privateKey->text());
-        if(!cf.open(QIODevice::ReadOnly)||!kf.open(QIODevice::ReadOnly)){updateStatus("Select certificate and key");return;}
+        if(!cf.open(QIODevice::ReadOnly)||!kf.open(QIODevice::ReadOnly)){updateStatus("Create a local certificate in Connect or select existing files in Advanced security");return;}
         cert=QSslCertificate(&cf,QSsl::Pem);key=QSslKey(&kf,QSsl::Rsa,QSsl::Pem);
         if(cert.isNull()||key.isNull()||cert.expiryDate()<QDateTime::currentDateTimeUtc()||cert.effectiveDate()>QDateTime::currentDateTimeUtc()){updateStatus("Invalid or expired certificate / RSA key");return;}
         if(!listener.listen(QHostAddress::AnyIPv4,Port)){updateStatus(listener.errorString());return;}
@@ -347,10 +347,12 @@ protected:
     }
 public:
     Window(){
-        setWindowTitle("CamRelay");resize(720,740);
-        auto *layout=new QVBoxLayout(this);
-        auto *title=new QLabel("<h1>CamRelay</h1><p>Native local media relay</p>");layout->addWidget(title);
-        auto *form=new QFormLayout;
+        setWindowTitle("CamRelay");resize(780,760);setMinimumSize(480,540);
+        auto *layout=new QVBoxLayout(this);layout->setContentsMargins(20,18,20,18);layout->setSpacing(12);
+        auto *title=new QLabel("CamRelay");QFont heading=title->font();heading.setPointSize(24);heading.setBold(true);title->setFont(heading);
+        auto *subtitle=new QLabel("Local media relay  •  Android to desktop");layout->addWidget(title);layout->addWidget(subtitle);
+        auto *form=new QFormLayout;auto *routing=new QFormLayout;auto *security=new QFormLayout;
+        for(auto *panel:{form,routing,security}){panel->setRowWrapPolicy(QFormLayout::WrapLongRows);panel->setFieldGrowthPolicy(QFormLayout::AllNonFixedFields);panel->setSpacing(12);panel->setContentsMargins(16,16,16,16);}
         const auto identity=localIdentity(false);
         certificate->setText(identity.ok()?identity.certificate:QString("cert.pem"));
         privateKey->setText(identity.ok()?identity.key:QString("key.pem"));
@@ -397,15 +399,16 @@ public:
             try{qrDialog=showPairingQr(this,ip,pin->text(),QString::fromLatin1(token));}
             catch(const std::exception &){QMessageBox::warning(this,"CamRelay","Unable to generate QR code.");}
         });
-        form->addRow(generateIdentity);form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
-        form->addRow("SHA-256 certificate pin",pin);form->addRow("Pairing token",pairToken);form->addRow(reveal);
-        form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);
+        form->addRow(generateIdentity);
+        security->addRow("TLS certificate",certificate);security->addRow("RSA private key",privateKey);
+        security->addRow("SHA-256 certificate pin",pin);security->addRow("Pairing token",pairToken);security->addRow(reveal);
+        routing->addRow("Phone mic output",outputs);routing->addRow("PC audio input",inputs);routing->addRow(allowSpeaker);
 #ifdef Q_OS_WIN
-        form->addRow(systemAudio);systemAudio->setChecked(true);
+        routing->addRow(systemAudio);systemAudio->setChecked(true);
         softcamPath->setPlaceholderText("Optional x64 softcam.dll (preview only if blank)");
         auto *cameraRow=new QWidget;auto *cameraLayout=new QHBoxLayout(cameraRow);cameraLayout->setContentsMargins(0,0,0,0);
         cameraLayout->addWidget(softcamPath,1);cameraLayout->addWidget(browseSoftcam);
-        form->addRow("DirectShow camera",cameraRow);
+        routing->addRow("DirectShow camera",cameraRow);
         connect(browseSoftcam,&QPushButton::clicked,this,[this]{
             const auto path=QFileDialog::getOpenFileName(this,"Select trusted Softcam DLL",QString(),"Softcam (softcam.dll)");
             if(!path.isEmpty())softcamPath->setText(path);
@@ -413,14 +416,26 @@ public:
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif
-        mediaInfo->setWordWrap(true);form->addRow(mediaInfo);
+        mediaInfo->setWordWrap(true);routing->addRow(mediaInfo);
 #ifdef Q_OS_LINUX
-        videoNode->setPlaceholderText("/dev/video10 (optional)");form->addRow("v4l2loopback device",videoNode);
+        videoNode->setPlaceholderText("/dev/video10 (optional)");routing->addRow("v4l2loopback device",videoNode);
 #endif
-        auto *settingsPane=new QWidget;settingsPane->setLayout(form);
-        auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(settingsPane);
-        layout->addWidget(scroll,2);layout->addWidget(startButton);layout->addWidget(stopButton);layout->addWidget(status);
-        preview->setMinimumSize(320,200);preview->setAlignment(Qt::AlignCenter);layout->addWidget(preview,1);
+        auto *tabs=new QTabWidget;
+        auto tab=[tabs](QFormLayout *panel,const QString &name){
+            auto *page=new QWidget;page->setLayout(panel);
+            auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(page);
+            tabs->addTab(scroll,name);
+        };
+        tab(form,"Connect");tab(routing,"Media devices");tab(security,"Advanced security");
+        layout->addWidget(tabs,2);
+        auto *actions=new QHBoxLayout;actions->addWidget(startButton,1);actions->addWidget(stopButton,1);
+        layout->addLayout(actions);status->setWordWrap(true);status->setTextFormat(Qt::PlainText);
+        QFont statusFont=status->font();statusFont.setBold(true);status->setFont(statusFont);layout->addWidget(status);
+        auto *previewGroup=new QGroupBox("Live camera preview");auto *previewLayout=new QVBoxLayout(previewGroup);
+        preview->setMinimumSize(240,160);preview->setAlignment(Qt::AlignCenter);
+        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);previewLayout->addWidget(preview);layout->addWidget(previewGroup,2);
+        setStyleSheet("QPushButton { padding: 8px 12px; } QLineEdit, QComboBox { min-height: 28px; } QTabBar::tab { padding: 9px 14px; }");
+        startButton->setDefault(true);
         stopButton->setEnabled(false);
         listener.accept=[this](qintptr fd){accept(fd);};
         connect(startButton,&QPushButton::clicked,this,[this]{begin();});

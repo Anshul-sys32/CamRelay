@@ -58,3 +58,7 @@ While connected, change microphone/camera/speaker checkboxes (or front/rear came
 ## Media backpressure
 
 Android capture callbacks feed a bounded queue (five audio packets plus latest camera frame); a separate writer drains audio first and discards stale frames across mode changes or reconnect. Desktop drops speaker audio when its outbound queue is congested. These limits reduce capture-thread stalls and unbounded latency growth, but TCP head-of-line blocking remains. Queue tests run in Android CI.
+
+## Native interface and installers
+
+Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow now attempts a per-user unsigned Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. No camera driver, firewall rule, autostart task or signing key is silently installed. Installer and AppImage execution on clean machines remain unverified. OpenSSL CLI and external virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.

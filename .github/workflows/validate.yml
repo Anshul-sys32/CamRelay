@@ -36,6 +36,20 @@ jobs:
           name: CamRelay-windows-portable
           path: dist/
           if-no-files-found: error
+      - name: Build unsigned Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source }
+          & $iscc packaging/windows/CamRelay.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: CamRelay-windows-installer-unsigned
+          path: packages/CamRelay-Windows-x64-Setup.exe
+          if-no-files-found: error
       - name: Stage Linux native build (requires Qt runtime)
         if: runner.os == 'Linux'
         run: |
@@ -47,6 +61,17 @@ jobs:
         with:
           name: CamRelay-linux-x86_64
           path: CamRelay-linux-x86_64.tar.gz
+          if-no-files-found: error
+      - name: Build experimental Linux AppImage
+        if: runner.os == 'Linux'
+        run: |
+          export QMAKE="$(command -v qmake6 || command -v qmake)"
+          bash packaging/linux/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: CamRelay-linux-appimage
+          path: packages/*.AppImage
           if-no-files-found: error
   android:
     runs-on: ubuntu-latest

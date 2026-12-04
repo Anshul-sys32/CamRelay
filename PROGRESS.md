@@ -41,3 +41,7 @@ Mode-change sprint: Android requests changes from the visible Activity, updates 
 
 - [x] Bounded Android media queue with latest-frame replacement, audio priority and connection/generation guards; unit tests authored.
 - [ ] Native Opus/H.264/WebRTC migration remains open; this commit does not change codecs.
+
+- [x] Native UI organization: desktop tabs; Android progressive manual pairing and day/night theme.
+- [x] Windows unsigned per-user Inno Setup and experimental Linux AppImage build definitions.
+- [ ] Confirm package generation and clean-machine installation; signing and older Linux compatibility remain open.
