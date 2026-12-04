@@ -54,3 +54,7 @@ The Native builds workflow uploads an Android debug APK, a Windows portable dire
 ## Change modes during a session
 
 While connected, change microphone/camera/speaker checkboxes (or front/rear camera) and tap Apply modes to active connection. Grant any newly required permission and tap Apply again. The phone requests the new mask at the next heartbeat, stops old capture, and the PC reconfigures media and acknowledges on the same encrypted connection. A brief media gap is expected; all-off uses Stop streaming. If PC audio sharing is disabled or a requested device/format cannot be opened, the transition fails and the session stops. Desktop routing settings remain fixed while listening; select them before connecting. Use matching current app versions. Hardware transition tests pending.
+
+## Media backpressure
+
+Android capture callbacks feed a bounded queue (five audio packets plus latest camera frame); a separate writer drains audio first and discards stale frames across mode changes or reconnect. Desktop drops speaker audio when its outbound queue is congested. These limits reduce capture-thread stalls and unbounded latency growth, but TCP head-of-line blocking remains. Queue tests run in Android CI.

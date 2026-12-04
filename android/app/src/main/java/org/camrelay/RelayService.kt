@@ -53,6 +53,8 @@ class RelayService : Service() {
     private val pending = AtomicReference<ModeChange?>(null)
     private var foregroundMask=0
     private val writeLock = Any()
+    private val mediaQueue=MediaQueue()
+    @Volatile private var connectionId=0L
     private val mediaLock = Any()
     private class PairingFailure(message:String):IOException(message)
     private class RemoteStop:IOException("PC stopped streaming")
@@ -120,6 +122,7 @@ class RelayService : Service() {
         catch (e: Exception) { status = "Foreground service failed: ${e.message}"; stopSelf(); return START_NOT_STICKY }
         running.set(true);active=true;connected=false;switching=false;modeMask=modes;frontCamera=front;update("Connecting…")
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"CamRelay:stream").apply { setReferenceCounted(false); acquire() }
+        Thread({ mediaWriter() },"CamRelay-media-writer").start()
         Thread({ session(host,pin,token,modes,front,resume,remember) },"CamRelay-session").start()
         return START_NOT_STICKY
     }
@@ -136,15 +139,26 @@ class RelayService : Service() {
         }
         return SSLContext.getInstance("TLS").apply { init(null,arrayOf<TrustManager>(trust),SecureRandom()) }
     }
-    private fun send(type: Int, data: ByteArray = byteArrayOf(), epoch:Int?=null) {
+    private fun send(type: Int, data: ByteArray = byteArrayOf(), epoch:Int?=null, expectedConnection:Long?=null) {
         synchronized(writeLock) {
-            if (!running.get() || (epoch!=null&&epoch!=generation.get())) return
+            if (!running.get() || (epoch!=null&&epoch!=generation.get()) || (expectedConnection!=null&&expectedConnection!=connectionId)) return
             val out = output ?: return
             try { write(out,type,data) }
             catch (_:IOException) {
                 output=null
                 try{socket?.close()}catch(_:Exception){}
             }
+        }
+    }
+    private fun enqueue(type:Int,data:ByteArray,epoch:Int){
+        val id=connectionId
+        if(running.get()&&output!=null&&generation.get()==epoch)mediaQueue.offer(QueuedMedia(type,data,epoch,id))
+    }
+    private fun mediaWriter(){
+        while(running.get()){
+            val packet=mediaQueue.poll()
+            if(packet==null){try{Thread.sleep(5)}catch(_:InterruptedException){return};continue}
+            send(packet.type,packet.data,packet.epoch,packet.connection)
         }
     }
     private fun write(out:DataOutputStream,type:Int,data:ByteArray) {
@@ -200,7 +214,7 @@ class RelayService : Service() {
                     if(remember&&remembered&&!PairingStore.save(this,Pairing(host,pin,credential)))
                         throw PairingFailure("Could not save pairing securely; forget phone on PC and retry")
                     if(!running.get())return
-                    synchronized(writeLock){if(!running.get())return;output=out}
+                    synchronized(writeLock){if(!running.get())return;connectionId++;mediaQueue.clear();output=out}
                     if(!mediaStarted){
                         startMedia(selectedModes,selectedFront)
                         mediaStarted=true
@@ -249,7 +263,7 @@ class RelayService : Service() {
                 }finally{
                     // Close before acquiring the writer lock to unblock any pending capture writes.
                     try{connection?.close()}catch(_:Exception){}
-                    synchronized(writeLock){output=null;socket=null}
+                    synchronized(writeLock){output=null;connectionId++;mediaQueue.clear();socket=null}
                 }
                 val until=SystemClock.elapsedRealtime()+backoff
                 while(running.get()&&SystemClock.elapsedRealtime()<until)Thread.sleep(100)
@@ -278,7 +292,7 @@ class RelayService : Service() {
     private fun releaseMedia(waitForCamera:Boolean){
         val oldCamera:CameraRun?
         synchronized(mediaLock){
-            generation.incrementAndGet()
+            generation.incrementAndGet();mediaQueue.clear()
             val record=recorder;recorder=null
             try{record?.stop()}catch(_:Exception){}
             try{record?.release()}catch(_:Exception){}
@@ -305,7 +319,7 @@ class RelayService : Service() {
                 while(running.get()&&generation.get()==epoch){
                     val n=record.read(samples,0,samples.size)
                     if(n<0)throw IOException("Microphone read failed: $n")
-                    if(n>=2)send(2,samples.copyOf(n-n%2),epoch)
+                    if(n>=2)enqueue(2,samples.copyOf(n-n%2),epoch)
                 }
             }catch(e:Exception){captureFailure(epoch,e)}
         },"CamRelay-mic").start()
@@ -373,7 +387,7 @@ class RelayService : Service() {
                                 val now=SystemClock.elapsedRealtime()
                                 if(valid()&&now-last>=100){
                                     last=now;val buf=image.planes[0].buffer
-                                    if(buf.remaining() in 1..MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);send(3,bytes,epoch)}
+                                    if(buf.remaining() in 1..MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);enqueue(3,bytes,epoch)}
                                 }
                             }
                         }catch(e:Exception){captureFailure(epoch,e)}

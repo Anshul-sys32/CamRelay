@@ -38,3 +38,6 @@ Discovery commit e39e5ad: Windows/Linux builds passed; Android failed before com
 Pairing and UI commit b47eac2: all three jobs succeeded in run 47380120072. New sprint adds WASAPI capture, persistent local certificate setup and desktop artifacts; hardware and clean-machine validation are pending. Next: Windows Media Foundation virtual camera (requires actual COM media source and registration), codec transport migration, live mode switching, signed installer/AppImage.
 
 Mode-change sprint: Android requests changes from the visible Activity, updates required foreground types, invalidates old capture generations, and renegotiates mode mask over the existing TLS socket. Desktop restarts selected media resources and acknowledges. This is not gapless; incompatible devices or camera release timeout stop the session. Physical tests pending.
+
+- [x] Bounded Android media queue with latest-frame replacement, audio priority and connection/generation guards; unit tests authored.
+- [ ] Native Opus/H.264/WebRTC migration remains open; this commit does not change codecs.

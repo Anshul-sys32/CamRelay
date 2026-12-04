@@ -145,7 +145,10 @@ class Window : public QWidget {
     void closeQr(){if(qrDialog)qrDialog->close();}
     void updateStatus(const QString &s){status->setText(s);tray.setToolTip("CamRelay: "+s);}
     void send(quint8 type,const QByteArray &data={}){
-        if(client && client->isEncrypted() && client->bytesToWrite()<128*1024) client->write(frame(type,data));
+        if(!client||!client->isEncrypted())return;
+        if(type==4&&client->bytesToWrite()>=19200)return; // Drop stale speaker audio under backpressure.
+        if(client->bytesToWrite()>256*1024){client->disconnectFromHost();return;}
+        client->write(frame(type,data));
     }
     void stopMedia(){
         pump.stop();
