@@ -26,3 +26,7 @@ Windows speaker mode can use shared-mode WASAPI loopback on the default multimed
 ## In-session mode reconfiguration
 
 User-visible Android Activity requests mode change and foreground type promotion; session worker serializes media teardown and protocol transition at a heartbeat. Capture generation guards prevent obsolete microphone/camera workers from transmitting after a mode change. A per-generation camera owner handles late callbacks and waits for device closure before opening a replacement. Desktop acknowledges after restarting requested audio/virtual-camera resources. This is a bounded interruption, not gapless switching. Failed mode changes terminate instead of silently enabling a partial selection.
+
+## Optional Windows camera sink
+
+The native desktop may load an explicitly selected, externally installed x64 Softcam DLL and resolve its sender C API. JPEG frames are decoded locally and letterboxed into 640x480 BGR24 before delivery, independent of window visibility. Blank path leaves preview-only mode. This is an optional DirectShow integration, not an implementation of IMFVirtualCamera. CamRelay does not install, download or register external drivers. See https://github.com/tshino/softcam for upstream MIT-licensed code and installation. Hardware and consumer compatibility are unverified.

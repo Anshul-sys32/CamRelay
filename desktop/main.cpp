@@ -9,6 +9,7 @@
 #include "identity.h"
 #ifdef Q_OS_WIN
 #include "wasapi_loopback.h"
+#include "softcam_output.h"
 #endif
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
@@ -129,6 +130,9 @@ class Window : public QWidget {
 #ifdef Q_OS_WIN
     QCheckBox *systemAudio=new QCheckBox("Capture default Windows playback (WASAPI)");
     WasapiLoopback loopback;
+    SoftcamOutput windowsCamera;
+    QLineEdit *softcamPath=new QLineEdit;
+    QPushButton *browseSoftcam=new QPushButton("Browse…");
 #endif
     QList<QAudioDevice> outputDevices,inputDevices;
     std::unique_ptr<QAudioSink> sink;
@@ -146,7 +150,7 @@ class Window : public QWidget {
     void stopMedia(){
         pump.stop();
 #ifdef Q_OS_WIN
-        loopback.stop();
+        loopback.stop();windowsCamera.stop();
 #endif
         if(source) source->stop();
         if(sink) sink->stop();
@@ -179,6 +183,7 @@ class Window : public QWidget {
         generateIdentity->setEnabled(true);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
+        softcamPath->setEnabled(true);browseSoftcam->setEnabled(true);
 #endif
         updateStatus("Stopped");
     }
@@ -222,6 +227,9 @@ class Window : public QWidget {
         }
 #ifdef Q_OS_LINUX
         if((modes&2)&&!videoNode->text().isEmpty()&&!virtualCamera.openDevice(videoNode->text()))return false;
+#endif
+#ifdef Q_OS_WIN
+        if((modes&2)&&!softcamPath->text().trimmed().isEmpty()&&!windowsCamera.start(softcamPath->text().trimmed())){mediaError=windowsCamera.error();return false;}
 #endif
         return true;
     }
@@ -276,6 +284,9 @@ class Window : public QWidget {
             if(!s.isValid()||s.width()>1920||s.height()>1080){disconnectClient();return;}
             QImage image=reader.read();if(image.isNull()){disconnectClient();return;}
             if(isVisible())preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+#ifdef Q_OS_WIN
+            windowsCamera.push(image);
+#endif
 #ifdef Q_OS_LINUX
             if(!videoNode->text().isEmpty()&&!virtualCamera.push(image)){disconnectClient();return;}
 #endif
@@ -321,7 +332,7 @@ class Window : public QWidget {
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
         showQr->setEnabled(true);generateIdentity->setEnabled(false);
 #ifdef Q_OS_WIN
-        systemAudio->setEnabled(false);
+        systemAudio->setEnabled(false);softcamPath->setEnabled(false);browseSoftcam->setEnabled(false);
 #endif
         const bool found=discovery.start();
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
@@ -388,6 +399,14 @@ public:
         form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);
 #ifdef Q_OS_WIN
         form->addRow(systemAudio);systemAudio->setChecked(true);
+        softcamPath->setPlaceholderText("Optional x64 softcam.dll (preview only if blank)");
+        auto *cameraRow=new QWidget;auto *cameraLayout=new QHBoxLayout(cameraRow);cameraLayout->setContentsMargins(0,0,0,0);
+        cameraLayout->addWidget(softcamPath,1);cameraLayout->addWidget(browseSoftcam);
+        form->addRow("DirectShow camera",cameraRow);
+        connect(browseSoftcam,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Select trusted Softcam DLL",QString(),"Softcam (softcam.dll)");
+            if(!path.isEmpty())softcamPath->setText(path);
+        });
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif

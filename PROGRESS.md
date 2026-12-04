@@ -10,14 +10,17 @@
 - [x] Android/Windows/Linux compilation verified on b47eac2 (run 47380120072)
 - [x] WASAPI/identity/artifact workflow passed on 036f80d (run 47382715202)
 - [x] In-session mode renegotiation source (phone Apply modes, desktop acknowledgement)
-- [ ] Verify mode-change builds and test all mode transitions on hardware
+- [x] Mode-change builds passed on e442d40 (run 47384941817)
+- [ ] Test all mode transitions on hardware
 - [ ] Physical device streaming, screen-off, tray and long-duration testing
 - [ ] Fix hardware lifecycle and latency issues discovered in tests
 - [x] Native Windows WASAPI default playback loopback source
 - [x] Desktop GUI local certificate generation/reuse (OpenSSL executable required)
 - [x] CI portable Windows and Linux artifact staging configured
 - [ ] Test native WASAPI on real hardware, endpoint changes and feedback
-- [ ] Windows virtual camera
+- [x] Optional Windows DirectShow Softcam sender source
+- [ ] Verify Windows DirectShow registration and real consumer compatibility
+- [ ] First-party Windows Media Foundation virtual camera
 - [ ] Automatic Linux virtual device setup, resampling, robust device changes
 - [ ] Native WebRTC with Opus/H.264, bounded queues and adaptive transport
 - [x] Native two-way LAN discovery using UDP broadcast/unicast; manual IP fallback
