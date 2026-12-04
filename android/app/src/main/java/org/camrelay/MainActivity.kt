@@ -10,6 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.widget.*
+import android.app.AlertDialog
+import com.google.zxing.integration.android.IntentIntegrator
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var host: EditText
@@ -24,11 +27,18 @@ class MainActivity : Activity() {
     private lateinit var nearby: LinearLayout
     private var discovery: LanDiscovery? = null
     private var scanEnabled = true
+    private lateinit var remember: CheckBox
+    private lateinit var scanQr: Button
+    private lateinit var savedButton: Button
+    private lateinit var forgetButton: Button
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
             status.text = RelayService.status
             start.isEnabled = !RelayService.active
+            scanQr.isEnabled = !RelayService.active
+            savedButton.isEnabled = !RelayService.active && PairingStore.load(this@MainActivity)!=null
+            forgetButton.isEnabled = savedButton.isEnabled
             handler.postDelayed(this, 500)
         }
     }
@@ -59,6 +69,21 @@ class MainActivity : Activity() {
         host = field("Computer LAN IPv4 or hostname (manual fallback)")
         pin = field("SHA-256 certificate pin")
         token = field("Pairing token", true)
+        scanQr=Button(this).apply { text="Scan PC pairing QR"; setOnClickListener {
+            if(!RelayService.active) IntentIntegrator(this@MainActivity).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+                .setPrompt("Scan the QR on your CamRelay PC").setBeepEnabled(false).setOrientationLocked(false).initiateScan()
+        };body.addView(this) }
+        savedButton=Button(this).apply { text="Use remembered PC credentials";setOnClickListener {
+            PairingStore.load(this@MainActivity)?.let { saved ->
+                if(host.text.isBlank()) host.setText(saved.host)
+                pin.setText(saved.pin);token.setText(saved.token)
+            }
+        };body.addView(this) }
+        forgetButton=Button(this).apply { text="Forget saved credentials on phone";setOnClickListener {
+            if(PairingStore.clear(this@MainActivity)){pin.text.clear();token.text.clear()
+                Toast.makeText(this@MainActivity,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show()}
+        };body.addView(this) }
+        remember=CheckBox(this).apply{text="Remember PC and reconnect after network interruptions";isChecked=true;body.addView(this)}
         fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; body.addView(this) }
         mic = option("Microphone to PC", true)
         cam = option("Camera to PC", true)
@@ -85,10 +110,36 @@ class MainActivity : Activity() {
         if (missing.isNotEmpty()) { requestPermissions(missing.toTypedArray(), 1); return }
         val intent = Intent(this, RelayService::class.java).apply {
             putExtra("host", host.text.toString().trim()); putExtra("pin", pin.text.toString().trim().lowercase())
-            putExtra("token", token.text.toString().trim().lowercase()); putExtra("modes", mask); putExtra("front", front.isChecked)
+            val supplied=token.text.toString().trim().lowercase()
+            val verifiedPin=pin.text.toString().trim().lowercase()
+            val saved=PairingStore.load(this@MainActivity)
+            putExtra("token", supplied); putExtra("modes", mask); putExtra("front", front.isChecked)
+            putExtra("resume",saved?.token==supplied&&saved.pin==verifiedPin)
+            putExtra("remember",remember.isChecked)
         }
         try { startForegroundService(intent) }
         catch (e: Exception) { Toast.makeText(this, "Unable to start service: ${e.message}", Toast.LENGTH_LONG).show() }
+    }
+    @Deprecated("Uses the scanner library's Activity result interface")
+    override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
+        val result=IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
+        if(result==null){super.onActivityResult(requestCode,resultCode,data);return}
+        val raw=result.contents?:return
+        try {
+            require(raw.length<=1024)
+            val qr=JSONObject(raw)
+            require(qr.getString("protocol")=="camrelay/pair/1")
+            val ip=qr.getString("host")
+            val parts=ip.split(".")
+            require(parts.size==4&&parts.all{it.matches(Regex("[0-9]{1,3}"))&&(it.toIntOrNull()?:256) in 0..255})
+            val p=qr.getString("pin");val t=qr.getString("token")
+            require(p.matches(Regex("[0-9a-f]{64}"))&&t.matches(Regex("[0-9a-f]{48}")))
+            AlertDialog.Builder(this).setTitle("Pair with this PC?")
+                .setMessage("Only accept a QR displayed directly on your own PC. Address: "+ip)
+                .setNegativeButton("Cancel",null).setPositiveButton("Use QR"){_,_->
+                    host.setText(ip);pin.setText(p);token.setText(t)
+                }.show()
+        }catch(_:Exception){Toast.makeText(this,"Invalid CamRelay pairing QR",Toast.LENGTH_LONG).show()}
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)

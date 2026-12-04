@@ -40,6 +40,9 @@ class RelayService : Service() {
     private var cameraSession: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private val writeLock = Any()
+    private val mediaLock = Any()
+    private class PairingFailure(message:String):IOException(message)
+    private class RemoteStop:IOException("PC stopped streaming")
     private val main = Handler(Looper.getMainLooper())
     override fun onBind(intent: Intent?) = null
     override fun onCreate() {
@@ -65,6 +68,8 @@ class RelayService : Service() {
         val pin = intent?.getStringExtra("pin") ?: ""
         val token = intent?.getStringExtra("token") ?: ""
         val front = intent?.getBooleanExtra("front",false) ?: false
+        val resume = intent?.getBooleanExtra("resume",false) ?: false
+        val remember = intent?.getBooleanExtra("remember",false) ?: false
         if (modes !in 1..7 || host.isBlank() || !pin.matches(Regex("[0-9a-f]{64}")) || !token.matches(Regex("[0-9a-f]{48}")) ||
             (modes and 1 != 0 && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) ||
             (modes and 2 != 0 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)) {
@@ -78,7 +83,7 @@ class RelayService : Service() {
         catch (e: Exception) { status = "Foreground service failed: ${e.message}"; stopSelf(); return START_NOT_STICKY }
         running.set(true);active=true;update("Connecting…")
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"CamRelay:stream").apply { setReferenceCounted(false); acquire() }
-        Thread({ session(host,pin,token,modes,front) },"CamRelay-session").start()
+        Thread({ session(host,pin,token,modes,front,resume,remember) },"CamRelay-session").start()
         return START_NOT_STICKY
     }
     private fun context(pin: String): SSLContext {
@@ -96,10 +101,17 @@ class RelayService : Service() {
     }
     private fun send(type: Int, data: ByteArray = byteArrayOf()) {
         synchronized(writeLock) {
-            if (!running.get()) throw IOException("Stopped")
-            val out = output ?: throw IOException("Disconnected")
-            out.writeByte(type);out.writeInt(data.size);out.write(data);out.flush()
+            if (!running.get()) return
+            val out = output ?: return
+            try { write(out,type,data) }
+            catch (_:IOException) {
+                output=null
+                try{socket?.close()}catch(_:Exception){}
+            }
         }
+    }
+    private fun write(out:DataOutputStream,type:Int,data:ByteArray) {
+        out.writeByte(type);out.writeInt(data.size);out.write(data);out.flush()
     }
     private fun read(input: DataInputStream): Pair<Int,ByteArray> {
         val type = input.readUnsignedByte()
@@ -114,38 +126,82 @@ class RelayService : Service() {
             main.post { stopSelf() }
         }
     }
-    private fun session(host: String,pin: String,token: String,modes: Int,front: Boolean) {
+    private fun session(host: String,pin: String,token: String,modes: Int,front: Boolean,resume: Boolean,remember: Boolean) {
+        var credential=token
+        var remembered=resume
+        var mediaStarted=false
+        var retryUntil=0L
+        var backoff=1000L
         try {
-            val raw=Socket();socket=raw
-            if(!running.get()){raw.close();return}
-            raw.connect(InetSocketAddress(host,8443),8000)
-            val tls=context(pin).socketFactory.createSocket(raw,host,8443,true) as SSLSocket
-            socket=tls;tls.soTimeout=15000;tls.tcpNoDelay=true
-            tls.enabledProtocols=tls.supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }.toTypedArray()
-            tls.startHandshake()
-            val input=DataInputStream(BufferedInputStream(tls.inputStream))
-            output=DataOutputStream(BufferedOutputStream(tls.outputStream))
-            send(1,byteArrayOf(modes.toByte())+token.toByteArray(Charsets.US_ASCII))
-            val (ack,data)=read(input)
-            if(ack!=5 || data.isNotEmpty()) throw IOException("Pairing rejected or PC device unavailable")
-            if(!running.get()) return
-            if(modes and 4 != 0) startPlayer()
-            if(modes and 1 != 0) startMic()
-            if(modes and 2 != 0) startCamera(front)
-            update("Streaming: "+ listOfNotNull("mic".takeIf { modes and 1 != 0 },"camera".takeIf { modes and 2 != 0 },"speaker".takeIf { modes and 4 != 0 }).joinToString(", "))
             while(running.get()){
-                val (type,bytes)=read(input)
-                when {
-                    type==6 && bytes.isEmpty() -> send(6)
-                    type==4 && modes and 4 != 0 && bytes.size in 2..AUDIO && bytes.size%2==0 -> {
-                        val track=player ?: throw IOException("Audio output unavailable")
-                        track.write(bytes,0,bytes.size,AudioTrack.WRITE_NON_BLOCKING)
+                var connection:Socket?=null
+                try{
+                    update(if(mediaStarted)"Reconnecting…" else "Connecting…")
+                    val raw=Socket();connection=raw;socket=raw
+                    if(!running.get())return
+                    raw.connect(InetSocketAddress(host,8443),5000)
+                    val tls=context(pin).socketFactory.createSocket(raw,host,8443,true) as SSLSocket
+                    connection=tls;socket=tls;tls.soTimeout=12000;tls.tcpNoDelay=true
+                    if(!running.get())return
+                    tls.enabledProtocols=tls.supportedProtocols.filter { it=="TLSv1.2"||it=="TLSv1.3" }.toTypedArray()
+                    tls.startHandshake()
+                    val input=DataInputStream(BufferedInputStream(tls.inputStream))
+                    val out=DataOutputStream(BufferedOutputStream(tls.outputStream))
+                    val auth=if(remembered)9 else if(remember)8 else 1
+                    write(out,auth,byteArrayOf(modes.toByte())+credential.toByteArray(Charsets.US_ASCII))
+                    val (ack,data)=read(input)
+                    if(ack!=5)throw PairingFailure("Pairing rejected or PC media unavailable")
+                    if(auth==8){
+                        val issued=String(data,Charsets.US_ASCII)
+                        if(!issued.matches(Regex("[0-9a-f]{48}")))throw PairingFailure("Invalid remembered credential")
+                        credential=issued;remembered=true
+                    }else if(data.isNotEmpty())throw PairingFailure("Unexpected pairing response")
+                    if(remember&&remembered&&!PairingStore.save(this,Pairing(host,pin,credential)))
+                        throw PairingFailure("Could not save pairing securely; forget phone on PC and retry")
+                    if(!running.get())return
+                    synchronized(writeLock){if(!running.get())return;output=out}
+                    if(!mediaStarted){
+                        synchronized(mediaLock){
+                            if(!running.get())return
+                            try {
+                                if(modes and 4 != 0)startPlayer()
+                                if(modes and 1 != 0)startMic()
+                                if(modes and 2 != 0)startCamera(front)
+                            }catch(e:Exception){throw PairingFailure("Media startup failed: "+e.message)}
+                        }
+                        mediaStarted=true
                     }
-                    else -> throw IOException("Unexpected PC frame")
+                    retryUntil=0;backoff=1000
+                    update("Streaming: "+listOfNotNull("mic".takeIf{modes and 1 != 0},"camera".takeIf{modes and 2 != 0},"speaker".takeIf{modes and 4 != 0}).joinToString(", "))
+                    while(running.get()){
+                        val (type,bytes)=read(input)
+                        when{
+                            type==6&&bytes.isEmpty()->send(6)
+                            type==10&&bytes.isEmpty()->throw RemoteStop()
+                            type==4&&modes and 4 != 0&&bytes.size in 2..AUDIO&&bytes.size%2==0->{
+                                player?.write(bytes,0,bytes.size,AudioTrack.WRITE_NON_BLOCKING)
+                            }
+                            else->throw PairingFailure("Unexpected PC frame")
+                        }
+                    }
+                }catch(e:Exception){
+                    if(!running.get())return
+                    if(e is RemoteStop||e is PairingFailure||e is SSLHandshakeException||e !is IOException||
+                        !mediaStarted||!remembered||!remember)throw e
+                    val now=SystemClock.elapsedRealtime()
+                    if(retryUntil==0L)retryUntil=now+90000
+                    if(now>=retryUntil)throw IOException("Reconnect window expired")
+                    update("Network interrupted; retrying…")
+                }finally{
+                    // Close before acquiring the writer lock to unblock any pending capture writes.
+                    try{connection?.close()}catch(_:Exception){}
+                    synchronized(writeLock){output=null;socket=null}
                 }
+                val until=SystemClock.elapsedRealtime()+backoff
+                while(running.get()&&SystemClock.elapsedRealtime()<until)Thread.sleep(100)
+                backoff=minOf(backoff*2,5000L)
             }
-        } catch(e:Exception){fail(e)}
-        finally { try { socket?.close() } catch (_:Exception) {} }
+        }catch(e:Exception){fail(e)}
     }
     @SuppressLint("MissingPermission")
     private fun startMic() {
@@ -224,6 +280,7 @@ class RelayService : Service() {
     override fun onDestroy() {
         val wasRunning=running.getAndSet(false)
         try{socket?.close()}catch(_:Exception){}
+        synchronized(mediaLock){
         try{recorder?.stop()}catch(_:Exception){}
         try{recorder?.release()}catch(_:Exception){}
         try{player?.stop()}catch(_:Exception){}
@@ -235,6 +292,7 @@ class RelayService : Service() {
                 try{reader?.close()}catch(_:Exception){}
                 thread.quitSafely()
             }
+        }
         }
         if(wake?.isHeld==true)wake?.release()
         active=false

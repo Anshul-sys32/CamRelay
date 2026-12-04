@@ -14,3 +14,7 @@ Next: verify builds, fix hardware lifecycle races, test actual device capture/lo
 ## Discovery
 
 Native UDP IPv4 request/reply on desktop port 8444, active only while listening. Phone sends limited and directed broadcast from an ephemeral port; desktop responds to sender, never advertises credentials. Nonce correlation, size limits, bounded device maps and expiry mitigate accidental cross-talk and resource growth. Discovery is unauthenticated: labels and availability are hints only. The TLS pin must be verified directly on the computer. Phone discovery is tied to the visible Activity; the existing streaming service remains independent.
+
+## Pairing lifecycle
+
+QR provides out-of-band address, certificate pin and initial token. A TLS-authenticated enrollment can issue a separate high-entropy persistent credential with explicit PC and Android permission. Desktop keeps a hash in user settings; Android uses Keystore AES-GCM. No token is sent on discovery. Reconnect attempts only while a user-started foreground session remains active, with backoff and a 90-second window. The native capture sources stay alive during retry, dropping data without a connected output. Physical lifecycle and security testing are still required.

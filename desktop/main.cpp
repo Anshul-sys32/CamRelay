@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include "discovery.h"
+#include "pairingqr.h"
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
 #include <unistd.h>
@@ -101,6 +102,11 @@ class Window : public QWidget {
     QSslKey key;
     QByteArray token, rx, audioPending, capturePending;
     bool authenticated=false, quitting=false;
+    QByteArray rememberedHash;
+    QPointer<QDialog> qrDialog;
+    QPushButton *showQr=new QPushButton("Show pairing QR"), *forget=new QPushButton("Forget remembered phone");
+    QCheckBox *rememberPhone=new QCheckBox("Allow remembering one phone (replaces previous)");
+    QLabel *trustStatus=new QLabel;
     int modes=0;
     QElapsedTimer lastRx;
     QTimer heartbeat, pump;
@@ -120,6 +126,8 @@ class Window : public QWidget {
 #ifdef Q_OS_LINUX
     VirtualCamera virtualCamera;
 #endif
+    void updateTrust(){trustStatus->setText(rememberedHash.isEmpty()?"No remembered phone":"One phone remembered");forget->setEnabled(!rememberedHash.isEmpty());}
+    void closeQr(){if(qrDialog)qrDialog->close();}
     void updateStatus(const QString &s){status->setText(s);tray.setToolTip("CamRelay: "+s);}
     void send(quint8 type,const QByteArray &data={}){
         if(client && client->isEncrypted() && client->bytesToWrite()<128*1024) client->write(frame(type,data));
@@ -136,11 +144,18 @@ class Window : public QWidget {
         preview->clear();preview->setText("Camera preview");
     }
     void disconnectClient(){
+        const bool wasAuthenticated=authenticated;
         heartbeat.stop();stopMedia();authenticated=false;modes=0;rx.clear();
         if(client){auto *s=client;client=nullptr;s->disconnect(this);s->abort();s->deleteLater();}
-        if(listener.isListening()){token=randomToken();pairToken->setText(QString::fromLatin1(token));updateStatus("Listening; new pairing token");}
+        if(listener.isListening()){
+            if(wasAuthenticated){closeQr();token=randomToken();pairToken->setText(QString::fromLatin1(token));}
+            showQr->setEnabled(true);
+            updateStatus("Listening; ready for pairing or remembered phone");
+        }
     }
     void stopAll(){
+        closeQr();showQr->setEnabled(false);
+        if(authenticated&&client){send(10);client->flush();}
         discovery.stop();
         nearbyPhones->setText("Discovery inactive");
         listener.close();disconnectClient();token.clear();pairToken->clear();
@@ -176,10 +191,26 @@ class Window : public QWidget {
     }
     void handle(quint8 type,const QByteArray &data){
         if(!authenticated){
-            if(type!=1||data.size()!=token.size()+1||!equalToken(data.mid(1),token)){disconnectClient();return;}
+            const bool fresh=(type==1||type==8);
+            const bool resume=(type==9);
+            const QByteArray supplied=data.mid(1);
+            const bool validFresh=fresh&&supplied.size()==48&&equalToken(supplied,token);
+            const bool validResume=resume&&supplied.size()==48&&!rememberedHash.isEmpty()&&
+                equalToken(QCryptographicHash::hash(supplied,QCryptographicHash::Sha256),rememberedHash);
+            if(data.size()!=49||(!validFresh&&!validResume)){disconnectClient();return;}
+            if(type==8&&!rememberPhone->isChecked()){send(7,"Remembering not allowed on PC");client->flush();disconnectClient();return;}
             modes=uchar(data[0]);
-            if(!modes||(modes&~7)||!startMedia()){send(7,"Requested device or format unavailable");disconnectClient();return;}
-            authenticated=true;send(5);updateStatus("Streaming with "+client->peerAddress().toString());return;
+            if(!modes||(modes&~7)||!startMedia()){send(7,"Requested device or format unavailable");client->flush();disconnectClient();return;}
+            QByteArray credential;
+            if(type==8){
+                credential=randomToken();
+                auto hash=QCryptographicHash::hash(credential,QCryptographicHash::Sha256);
+                QSettings settings;settings.setValue("pairing/phoneHash",hash);settings.sync();
+                if(settings.status()!=QSettings::NoError){settings.remove("pairing/phoneHash");rememberedHash.clear();updateTrust();disconnectClient();return;}
+                rememberedHash=hash;updateTrust();
+            }
+            authenticated=true;closeQr();showQr->setEnabled(false);
+            send(5,credential);updateStatus("Streaming with "+client->peerAddress().toString());return;
         }
         if(type==6 && data.isEmpty()) return;
         if(type==2 && (modes&1) && data.size()>0 && data.size()<=AudioLimit && data.size()%2==0){
@@ -236,6 +267,7 @@ class Window : public QWidget {
         token=randomToken();pairToken->setText(QString::fromLatin1(token));
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
+        showQr->setEnabled(true);
         const bool found=discovery.start();
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
     }
@@ -264,6 +296,26 @@ public:
         form->addRow("Nearby phones (unverified)",nearbyPhones);
         discovery.changed=[this](const QString &text){nearbyPhones->setText(text);};
         discovery.busy=[this]{return client!=nullptr;};
+        rememberedHash=QSettings().value("pairing/phoneHash").toByteArray();if(rememberedHash.size()!=32)rememberedHash.clear();
+        rememberPhone->setChecked(true);updateTrust();showQr->setEnabled(false);
+        form->addRow(rememberPhone);form->addRow(trustStatus,forget);form->addRow(showQr);
+        connect(forget,&QPushButton::clicked,this,[this]{
+            if(QMessageBox::question(this,"Forget phone","Revoke saved access and disconnect any current phone?")!=QMessageBox::Yes)return;
+            QSettings settings;settings.remove("pairing/phoneHash");settings.sync();
+            if(settings.status()!=QSettings::NoError){QMessageBox::warning(this,"CamRelay","Could not persist revocation. Check application settings permissions.");return;}
+            rememberedHash.clear();updateTrust();closeQr();
+            if(authenticated&&client){send(10);client->flush();}
+            disconnectClient();
+        });
+        connect(showQr,&QPushButton::clicked,this,[this]{
+            if(!listener.isListening()||client||qrDialog)return;
+            QStringList ips;for(const auto &address:QNetworkInterface::allAddresses())if(address.protocol()==QAbstractSocket::IPv4Protocol&&!address.isLoopback()&&!address.isLinkLocal())ips<<address.toString();
+            ips.removeDuplicates();if(ips.isEmpty()){QMessageBox::warning(this,"CamRelay","No LAN IPv4 address available.");return;}
+            bool ok=false;const auto ip=QInputDialog::getItem(this,"Pair phone","Select the PC address on your phone network",ips,0,false,&ok);
+            if(!ok||!listener.isListening()||client)return;
+            try{qrDialog=showPairingQr(this,ip,pin->text(),QString::fromLatin1(token));}
+            catch(const std::exception &){QMessageBox::warning(this,"CamRelay","Unable to generate QR code.");}
+        });
         form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
         form->addRow("SHA-256 certificate pin",pin);form->addRow("Pairing token",pairToken);form->addRow(reveal);
         form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);
@@ -297,4 +349,4 @@ public:
     }
     ~Window() override {stopAll();}
 };
-int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}
+int main(int argc,char **argv){QApplication app(argc,argv);app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}
