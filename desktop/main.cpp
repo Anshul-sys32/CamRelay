@@ -4,6 +4,7 @@
 #include <QtEndian>
 #include <functional>
 #include <memory>
+#include "discovery.h"
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
 #include <unistd.h>
@@ -93,6 +94,8 @@ public:
 #endif
 class Window : public QWidget {
     Listener listener;
+    LanDiscovery discovery;
+    QLabel *nearbyPhones=new QLabel("Discovery inactive");
     QSslSocket *client=nullptr;
     QSslCertificate cert;
     QSslKey key;
@@ -138,6 +141,8 @@ class Window : public QWidget {
         if(listener.isListening()){token=randomToken();pairToken->setText(QString::fromLatin1(token));updateStatus("Listening; new pairing token");}
     }
     void stopAll(){
+        discovery.stop();
+        nearbyPhones->setText("Discovery inactive");
         listener.close();disconnectClient();token.clear();pairToken->clear();
         startButton->setEnabled(true);stopButton->setEnabled(false);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(true);
@@ -174,7 +179,7 @@ class Window : public QWidget {
             if(type!=1||data.size()!=token.size()+1||!equalToken(data.mid(1),token)){disconnectClient();return;}
             modes=uchar(data[0]);
             if(!modes||(modes&~7)||!startMedia()){send(7,"Requested device or format unavailable");disconnectClient();return;}
-            authenticated=true;send(5);updateStatus("Streaming");return;
+            authenticated=true;send(5);updateStatus("Streaming with "+client->peerAddress().toString());return;
         }
         if(type==6 && data.isEmpty()) return;
         if(type==2 && (modes&1) && data.size()>0 && data.size()<=AudioLimit && data.size()%2==0){
@@ -231,7 +236,8 @@ class Window : public QWidget {
         token=randomToken();pairToken->setText(QString::fromLatin1(token));
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
-        updateStatus("Listening on TCP 8443");
+        const bool found=discovery.start();
+        updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
     }
 protected:
     void closeEvent(QCloseEvent *event) override {
@@ -254,6 +260,10 @@ public:
         inputs->setCurrentIndex(inputDevices.indexOf(QMediaDevices::defaultAudioInput()));
         QStringList addresses;for(auto a:QNetworkInterface::allAddresses())if(a.protocol()==QAbstractSocket::IPv4Protocol&&!a.isLoopback())addresses<<a.toString();
         form->addRow("PC IPv4 addresses",new QLabel(addresses.join(", ")));
+        nearbyPhones->setTextFormat(Qt::PlainText);nearbyPhones->setWordWrap(true);
+        form->addRow("Nearby phones (unverified)",nearbyPhones);
+        discovery.changed=[this](const QString &text){nearbyPhones->setText(text);};
+        discovery.busy=[this]{return client!=nullptr;};
         form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
         form->addRow("SHA-256 certificate pin",pin);form->addRow("Pairing token",pairToken);form->addRow(reveal);
         form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);

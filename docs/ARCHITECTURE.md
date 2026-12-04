@@ -9,4 +9,8 @@ The current protocol is a native integration baseline, not WebRTC. Single TCP st
 
 Security: TLS 1.2+; Android verifies the exact SHA-256 leaf certificate pin obtained directly from desktop before sending the token. Desktop uses a random 192-bit single-session token, changes it after disconnect, accepts one client, and validates frame sizes/types. A trusted LAN is still required; hostile network/DoS hardening and pairing identity persistence are not complete. No telemetry, recording or cloud service.
 
-Next: verify builds, fix hardware lifecycle races, test actual device capture/lock-screen behavior, native WASAPI loopback and Windows virtual camera, PipeWire routing, real reconnect and discovery, installers, latency measurement and long-duration tests. Do not copy private NFaNG code into this public repository without explicit approval.
+Next: verify builds, fix hardware lifecycle races, test actual device capture/lock-screen behavior, native WASAPI loopback and Windows virtual camera, PipeWire routing, real reconnect and discovery hardening, installers, latency measurement and long-duration tests. Do not copy private NFaNG code into this public repository without explicit approval.
+
+## Discovery
+
+Native UDP IPv4 request/reply on desktop port 8444, active only while listening. Phone sends limited and directed broadcast from an ephemeral port; desktop responds to sender, never advertises credentials. Nonce correlation, size limits, bounded device maps and expiry mitigate accidental cross-talk and resource growth. Discovery is unauthenticated: labels and availability are hints only. The TLS pin must be verified directly on the computer. Phone discovery is tied to the visible Activity; the existing streaming service remains independent.

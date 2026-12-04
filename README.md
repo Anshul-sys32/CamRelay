@@ -23,7 +23,7 @@ Generate a development RSA TLS certificate on the PC:
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=CamRelay"
 ```
-Keep the key private. Restrict file access. Desktop: select certificate/key and audio devices; start listening. Phone: enter the displayed LAN IP, SHA-256 certificate pin and random pairing token. Verify the pin on the PC itself, grant requested permissions and tap Connect while the Activity is visible. Allow TCP 8443 only on a trusted LAN or USB tethering network. Do not expose the server to the Internet.
+Keep the key private. Restrict file access. Desktop: select certificate/key and audio devices; start listening. Phone: nearby listening computers appear automatically. Tap one to fill its IP, or enter the address manually. Enter the SHA-256 certificate pin and random pairing token displayed by the PC. Verify the pin on the PC itself, grant requested permissions and tap Connect while the Activity is visible. Allow TCP 8443 and UDP 8444 only on a trusted LAN or USB tethering network. Do not expose the server to the Internet.
 
 ## Background operation
 
@@ -35,6 +35,10 @@ Android streaming lives in a foreground service, not the Activity. A persistent 
 * Phone camera -> desktop preview and experimental Linux v4l2loopback YUYV output. Create a loopback device separately, e.g. `sudo modprobe v4l2loopback video_nr=10 card_label=CamRelay exclusive_caps=1`, ensure access, then enter /dev/video10 before listening. Windows virtual camera is not implemented.
 * PC audio -> phone: explicitly enable sharing and select an audio capture device (e.g. a PipeWire sink monitor or an available Windows loopback/stereo-mix source). Native WASAPI loopback and automatic device routing are pending. No hidden capture.
 
-All audio devices must support 48 kHz mono signed 16-bit PCM. Current camera uses JPEG frames capped at 10 fps (actual rate depends on device); camera orientation, H.264/Opus, WebRTC, congestion control, discovery and reconnect remain planned. TLS TCP is a temporary native integration transport, not a final latency solution.
+All audio devices must support 48 kHz mono signed 16-bit PCM. Current camera uses JPEG frames capped at 10 fps (actual rate depends on device); camera orientation, H.264/Opus, WebRTC, congestion control and reconnect remain planned. TLS TCP is a temporary native integration transport, not a final latency solution.
 
 See [architecture](docs/ARCHITECTURE.md), [progress](PROGRESS.md) and [protocol](docs/PROTOCOL.md).
+
+## LAN discovery
+
+Open the Android app and start listening on the PC. The phone sends IPv4 UDP discovery probes every three seconds; desktop replies with its hostname and availability and displays recent phone models/IPs. Entries expire after 12 seconds. Desktop discovery continues in the tray while listening; Android scans only while its UI is visible, and streaming continues separately in its foreground service. Discovery can be disabled on Android. Device names and IPs are unverified; the certificate pin and token are never advertised. No cloud or Internet service is used. Wi-Fi client isolation, firewall rules, VPNs or different subnets may block broadcasts; manual IP is the fallback. This is a small native UDP protocol, not mDNS/DNS-SD. No persistent pairing or automatic reconnect yet.

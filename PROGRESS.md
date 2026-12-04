@@ -13,6 +13,10 @@
 - [ ] Windows virtual camera and native WASAPI loopback
 - [ ] Automatic Linux virtual device setup, resampling, robust device changes
 - [ ] Native WebRTC with Opus/H.264, bounded queues and adaptive transport
-- [ ] QR pairing, mDNS, reconnection and installers
+- [x] Native two-way LAN discovery using UDP broadcast/unicast; manual IP fallback
+- [ ] Physical LAN discovery tests (Wi-Fi, tray, network changes, firewall, USB tethering)
+- [ ] QR pairing, persistent trust, automatic reconnection and installers
 
 Status: source implementation, not a tested production application. The temporary transport uses TLS TCP/JPEG/PCM rather than WebRTC. Background service and tray are implemented in source but OS behavior is not yet tested.
+
+Previous native commit 5e1bbd8: Windows and Linux build jobs passed; Android failed at SDK setup (obsolete `tools` package), before compilation. Updated workflow uses the runner's preinstalled Android SDK; new build results pending.

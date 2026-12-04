@@ -21,6 +21,9 @@ class MainActivity : Activity() {
     private lateinit var front: CheckBox
     private lateinit var status: TextView
     private lateinit var start: Button
+    private lateinit var nearby: LinearLayout
+    private var discovery: LanDiscovery? = null
+    private var scanEnabled = true
     private val handler = Handler(Looper.getMainLooper())
     private val refresh = object : Runnable {
         override fun run() {
@@ -44,7 +47,16 @@ class MainActivity : Activity() {
                 body.addView(this)
             }
         }
-        host = field("Computer LAN IPv4 or hostname")
+        body.addView(TextView(this).apply { text = "Nearby computers (unverified)"; textSize = 19f })
+        body.addView(CheckBox(this).apply {
+            text = "Discover computers on local network"; isChecked = true
+            setOnCheckedChangeListener { _, enabled ->
+                scanEnabled = enabled
+                if (enabled) startDiscovery() else stopDiscovery()
+            }
+        })
+        nearby = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; body.addView(this) }
+        host = field("Computer LAN IPv4 or hostname (manual fallback)")
         pin = field("SHA-256 certificate pin")
         token = field("Pairing token", true)
         fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; body.addView(this) }
@@ -84,6 +96,41 @@ class MainActivity : Activity() {
             Toast.makeText(this,"Permissions granted. Tap Connect to start.",Toast.LENGTH_SHORT).show()
         }
     }
-    override fun onResume() { super.onResume(); handler.post(refresh) }
-    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
+    private fun startDiscovery() {
+        if (!scanEnabled || discovery != null || !::nearby.isInitialized) return
+        nearby.removeAllViews()
+        nearby.addView(TextView(this).apply { text = "Searching local network…" })
+        val scan = LanDiscovery { devices ->
+            handler.post {
+                if (discovery == null || !scanEnabled || isDestroyed) return@post
+                nearby.removeAllViews()
+                if (devices.isEmpty()) nearby.addView(TextView(this).apply {
+                    text = "No computers found. Start listening on PC, check Wi-Fi/firewall, or enter IP manually."
+                })
+                for (device in devices) {
+                    nearby.addView(Button(this).apply {
+                        text = device.name + " (" + device.host + ")" + if (device.busy) " · busy" else ""
+                        isEnabled = !device.busy
+                        setOnClickListener {
+                            if (host.text.toString() != device.host) { pin.text.clear(); token.text.clear() }
+                            host.setText(device.host)
+                            Toast.makeText(this@MainActivity,"Verify the pin and enter the pairing token shown on PC.",Toast.LENGTH_LONG).show()
+                        }
+                    })
+                }
+            }
+        }
+        discovery = scan
+        scan.start()
+    }
+    private fun stopDiscovery() {
+        discovery?.close()
+        discovery = null
+        if (::nearby.isInitialized) {
+            nearby.removeAllViews()
+            nearby.addView(TextView(this).apply { text = "Discovery paused. Manual IP remains available." })
+        }
+    }
+    override fun onResume() { super.onResume(); handler.post(refresh); startDiscovery() }
+    override fun onPause() { stopDiscovery(); handler.removeCallbacks(refresh); super.onPause() }
 }
