@@ -30,3 +30,7 @@ User-visible Android Activity requests mode change and foreground type promotion
 ## Optional Windows camera sink
 
 The native desktop may load an explicitly selected, externally installed x64 Softcam DLL and resolve its sender C API. JPEG frames are decoded locally and letterboxed into 640x480 BGR24 before delivery, independent of window visibility. Blank path leaves preview-only mode. This is an optional DirectShow integration, not an implementation of IMFVirtualCamera. CamRelay does not install, download or register external drivers. See https://github.com/tshino/softcam for upstream MIT-licensed code and installation. Hardware and consumer compatibility are unverified.
+
+## Codec step
+
+Both native clients build libopus v1.5.2 from the same pinned source. Android uses JNI ownership wrappers; desktop uses RAII. Audio packets are fixed 20 ms frames and decoded into the existing platform PCM paths. Codec negotiation is an authenticated capability bit; no codec is advertised via UDP discovery. This is an incremental compressed-audio transport, not RTP/WebRTC. Hardware H.264, UDP media security/congestion control and ICE remain open.

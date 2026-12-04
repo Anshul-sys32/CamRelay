@@ -62,3 +62,7 @@ Android capture callbacks feed a bounded queue (five audio packets plus latest c
 ## Native interface and installers
 
 Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow now attempts a per-user unsigned Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. No camera driver, firewall rule, autostart task or signing key is silently installed. Installer and AppImage execution on clean machines remain unverified. OpenSSL CLI and external virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.
+
+## Native Opus audio
+
+Current Android requests Opus audio using the protocol capability flag. Both apps link pinned libopus v1.5.2 (BSD-3-Clause); mono 48 kHz audio is encoded in 20 ms packets at a target 48 kbps and decoded before platform audio playback. New desktop retains legacy PCM support for earlier Android builds; current Android needs the new desktop. Android native build requires NDK 27.0.12077973 and CMake 3.22.1. Codec roundtrip tests are part of desktop CI. Video remains JPEG and transport remains TLS/TCP; this is not WebRTC, packet-loss concealment or H.264 yet. Benchmark on hardware before claiming latency improvements.

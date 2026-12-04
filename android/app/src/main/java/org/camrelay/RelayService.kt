@@ -46,6 +46,7 @@ class RelayService : Service() {
     @Volatile private var output: DataOutputStream? = null
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var player: AudioTrack? = null
+    @Volatile private var speakerDecoder:SpeakerDecoder?=null
     private var wake: PowerManager.WakeLock? = null
     private var cameraRun: CameraRun? = null
     private val generation = AtomicInteger(0)
@@ -203,7 +204,7 @@ class RelayService : Service() {
                     val input=DataInputStream(BufferedInputStream(tls.inputStream))
                     val out=DataOutputStream(BufferedOutputStream(tls.outputStream))
                     val auth=if(remembered)9 else if(remember)8 else 1
-                    write(out,auth,byteArrayOf(selectedModes.toByte())+credential.toByteArray(Charsets.US_ASCII))
+                    write(out,auth,byteArrayOf((selectedModes or 0x80).toByte())+credential.toByteArray(Charsets.US_ASCII))
                     val (ack,data)=read(input)
                     if(ack!=5)throw PairingFailure("Pairing rejected or PC media unavailable")
                     if(auth==8){
@@ -244,9 +245,12 @@ class RelayService : Service() {
                                 publishModes(selectedModes,selectedFront)
                             }
                             type==13&&awaiting->throw PairingFailure("PC rejected mode change: "+String(bytes.take(256).toByteArray(),Charsets.UTF_8))
-                            type==4&&bytes.size in 2..AUDIO&&bytes.size%2==0->{
+                            type==4&&bytes.size in 1..1275->{
                                 // Ignore in-flight old audio while the desktop reconfigures.
-                                if(!awaiting&&selectedModes and 4 != 0)player?.write(bytes,0,bytes.size,AudioTrack.WRITE_NON_BLOCKING)
+                                if(!awaiting&&selectedModes and 4 != 0){
+                                    val pcm=speakerDecoder?.decode(bytes)?:throw PairingFailure("Invalid Opus speaker packet")
+                                    player?.write(pcm,0,pcm.size,AudioTrack.WRITE_NON_BLOCKING)
+                                }
                             }
                             else->throw PairingFailure("Unexpected PC frame")
                         }
@@ -296,6 +300,7 @@ class RelayService : Service() {
             val record=recorder;recorder=null
             try{record?.stop()}catch(_:Exception){}
             try{record?.release()}catch(_:Exception){}
+            speakerDecoder?.close();speakerDecoder=null
             val track=player;player=null
             try{track?.stop()}catch(_:Exception){}
             try{track?.release()}catch(_:Exception){}
@@ -313,18 +318,23 @@ class RelayService : Service() {
         recorder=record
         if(record.state!=AudioRecord.STATE_INITIALIZED)throw IOException("Microphone unavailable")
         record.startRecording()
+        val encoder=MicEncoder()
         Thread({
             val samples=ByteArray(1920)
+            var filled=0
             try {
                 while(running.get()&&generation.get()==epoch){
-                    val n=record.read(samples,0,samples.size)
+                    val n=record.read(samples,filled,samples.size-filled)
                     if(n<0)throw IOException("Microphone read failed: $n")
-                    if(n>=2)enqueue(2,samples.copyOf(n-n%2),epoch)
+                    filled+=n
+                    if(filled==samples.size){enqueue(2,encoder.encode(samples),epoch);filled=0}
                 }
             }catch(e:Exception){captureFailure(epoch,e)}
+            finally{encoder.close()}
         },"CamRelay-mic").start()
     }
     private fun startPlayer() {
+        speakerDecoder=SpeakerDecoder()
         val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
         if(min<=0)throw IOException("Unsupported playback format")
         val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())

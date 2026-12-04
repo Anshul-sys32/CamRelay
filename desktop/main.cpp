@@ -6,6 +6,7 @@
 #include <memory>
 #include "discovery.h"
 #include "pairingqr.h"
+#include "opus_codec.h"
 #include "identity.h"
 #ifdef Q_OS_WIN
 #include "wasapi_loopback.h"
@@ -106,7 +107,9 @@ class Window : public QWidget {
     QSslCertificate cert;
     QSslKey key;
     QByteArray token, rx, audioPending, capturePending;
-    bool authenticated=false, quitting=false;
+    bool authenticated=false, quitting=false, opusEnabled=false;
+    std::unique_ptr<camrelay::Encoder> opusEncoder;
+    std::unique_ptr<camrelay::Decoder> opusDecoder;
     QByteArray rememberedHash;
     QPointer<QDialog> qrDialog;
     QPushButton *showQr=new QPushButton("Show pairing QR"), *forget=new QPushButton("Forget remembered phone");
@@ -158,6 +161,7 @@ class Window : public QWidget {
         if(source) source->stop();
         if(sink) sink->stop();
         source.reset();sink.reset();sinkIo=nullptr;
+        opusEncoder.reset();opusDecoder.reset();
         audioPending.clear();capturePending.clear();
 #ifdef Q_OS_LINUX
         virtualCamera.closeDevice();
@@ -167,7 +171,7 @@ class Window : public QWidget {
     }
     void disconnectClient(){
         const bool wasAuthenticated=authenticated;
-        heartbeat.stop();stopMedia();authenticated=false;modes=0;rx.clear();
+        heartbeat.stop();stopMedia();authenticated=false;opusEnabled=false;modes=0;rx.clear();
         if(client){auto *s=client;client=nullptr;s->disconnect(this);s->abort();s->deleteLater();}
         if(listener.isListening()){
             if(wasAuthenticated){closeQr();token=randomToken();pairToken->setText(QString::fromLatin1(token));}
@@ -193,11 +197,21 @@ class Window : public QWidget {
     void queueCaptured(const QByteArray &bytes){
         capturePending+=bytes;
         if(capturePending.size()>AudioLimit*2)capturePending=capturePending.right(AudioLimit);
-        while(capturePending.size()>=1920){send(4,capturePending.left(1920));capturePending.remove(0,1920);}
+        while(capturePending.size()>=1920){
+            const auto pcm=capturePending.left(1920);capturePending.remove(0,1920);
+            if(opusEnabled){
+                if(!opusEncoder)continue;
+                QByteArray packet(camrelay::PacketBytes,'\0');
+                const int n=opusEncoder->encode(reinterpret_cast<const uint8_t*>(pcm.constData()),pcm.size(),reinterpret_cast<uint8_t*>(packet.data()));
+                if(n>0){packet.resize(n);send(4,packet);}
+            }else send(4,pcm);
+        }
     }
     bool startMedia(){
         mediaError.clear();
         auto f=pcmFormat();
+        if(opusEnabled&&(modes&1)){opusDecoder=std::make_unique<camrelay::Decoder>();if(!opusDecoder->ok()){mediaError="Opus decoder unavailable";return false;}}
+        if(opusEnabled&&(modes&4)){opusEncoder=std::make_unique<camrelay::Encoder>();if(!opusEncoder->ok()){mediaError="Opus encoder unavailable";return false;}}
         if(modes&1){
             if(outputs->currentIndex()<0)return false;
             auto d=outputDevices.at(outputs->currentIndex());if(!d.isFormatSupported(f))return false;
@@ -246,8 +260,9 @@ class Window : public QWidget {
                 equalToken(QCryptographicHash::hash(supplied,QCryptographicHash::Sha256),rememberedHash);
             if(data.size()!=49||(!validFresh&&!validResume)){disconnectClient();return;}
             if(type==8&&!rememberPhone->isChecked()){send(7,"Remembering not allowed on PC");client->flush();disconnectClient();return;}
-            modes=uchar(data[0]);
-            if(!modes||(modes&~7)||!startMedia()){
+            const int flags=uchar(data[0]);
+            opusEnabled=(flags&0x80)!=0;modes=flags&7;
+            if(!modes||(flags&~0x87)||!startMedia()){
                 const auto reason=mediaError.isEmpty()?QString("Requested device or format unavailable"):mediaError;
                 send(7,reason.toUtf8());client->flush();disconnectClient();updateStatus(reason);return;
             }
@@ -276,9 +291,18 @@ class Window : public QWidget {
             client->write(frame(12,QByteArray(1,char(modes))));
             updateStatus("Streaming with "+client->peerAddress().toString());return;
         }
-        if(type==2 && (modes&1) && data.size()>0 && data.size()<=AudioLimit && data.size()%2==0){
-            if(audioPending.size()+data.size()>AudioLimit) audioPending.clear();
-            audioPending+=data;return;
+        if(type==2 && (modes&1)){
+            QByteArray pcm;
+            if(opusEnabled){
+                if(!opusDecoder||data.size()<1||data.size()>camrelay::PacketBytes){disconnectClient();return;}
+                pcm.resize(camrelay::PcmBytes);
+                if(opusDecoder->decode(reinterpret_cast<const uint8_t*>(data.constData()),data.size(),reinterpret_cast<uint8_t*>(pcm.data()))!=camrelay::PcmBytes){disconnectClient();return;}
+            }else{
+                if(data.isEmpty()||data.size()>AudioLimit||data.size()%2!=0){disconnectClient();return;}
+                pcm=data;
+            }
+            if(audioPending.size()+pcm.size()>AudioLimit)audioPending.clear();
+            audioPending+=pcm;return;
         }
         if(type==3 && (modes&2) && !data.isEmpty()){
             QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);

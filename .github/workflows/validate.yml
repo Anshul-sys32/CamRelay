@@ -22,6 +22,7 @@ jobs:
           modules: 'qtmultimedia'
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel 2
+      - run: ctest --test-dir build -C Release --output-on-failure
       - name: Stage Windows portable build
         if: runner.os == 'Windows'
         shell: pwsh
@@ -84,10 +85,10 @@ jobs:
       - name: Install required Android SDK packages
         run: |
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -f "$sdk/platforms/android-35/android.jar" ] || [ ! -d "$sdk/build-tools/35.0.0" ]; then
+          if [ ! -f "$sdk/platforms/android-35/android.jar" ] || [ ! -d "$sdk/build-tools/35.0.0" ] || [ ! -d "$sdk/ndk/27.0.12077973" ] || [ ! -d "$sdk/cmake/3.22.1" ]; then
             manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
             test -n "$manager"
-            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0'
+            "$manager" --sdk_root="$sdk" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
           fi
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
       - uses: gradle/actions/setup-gradle@v4

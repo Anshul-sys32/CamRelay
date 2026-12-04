@@ -45,3 +45,6 @@ Mode-change sprint: Android requests changes from the visible Activity, updates 
 - [x] Native UI organization: desktop tabs; Android progressive manual pairing and day/night theme.
 - [x] Windows unsigned per-user Inno Setup and experimental Linux AppImage build definitions.
 - [ ] Confirm package generation and clean-machine installation; signing and older Linux compatibility remain open.
+
+- [x] Native Opus encoder/decoder source, Android JNI, desktop capability flag and codec roundtrip tests.
+- [ ] Verify Opus CI and real microphone/speaker audio; native H.264 and WebRTC remain open.
