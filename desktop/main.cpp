@@ -7,6 +7,7 @@
 #include "discovery.h"
 #include "pairingqr.h"
 #include "opus_codec.h"
+#include "h264_decoder.h"
 #include "identity.h"
 #ifdef Q_OS_WIN
 #include "wasapi_loopback.h"
@@ -107,7 +108,10 @@ class Window : public QWidget {
     QSslCertificate cert;
     QSslKey key;
     QByteArray token, rx, audioPending, capturePending;
-    bool authenticated=false, quitting=false, opusEnabled=false;
+    bool authenticated=false, quitting=false, opusEnabled=false, h264Enabled=false;
+    H264Decoder h264Decoder;
+    QLineEdit *h264Path=new QLineEdit;
+    QPushButton *browseH264=new QPushButton("Browse…");
     std::unique_ptr<camrelay::Encoder> opusEncoder;
     std::unique_ptr<camrelay::Decoder> opusDecoder;
     QByteArray rememberedHash;
@@ -163,7 +167,7 @@ class Window : public QWidget {
         if(source) source->stop();
         if(sink) sink->stop();
         source.reset();sink.reset();sinkIo=nullptr;
-        opusEncoder.reset();opusDecoder.reset();
+        opusEncoder.reset();opusDecoder.reset();h264Decoder.stop();
         audioPending.clear();capturePending.clear();
 #ifdef Q_OS_LINUX
         virtualCamera.closeDevice();
@@ -173,7 +177,7 @@ class Window : public QWidget {
     }
     void disconnectClient(){
         const bool wasAuthenticated=authenticated;
-        heartbeat.stop();stopMedia();authenticated=false;opusEnabled=false;modes=0;rx.clear();
+        heartbeat.stop();stopMedia();authenticated=false;opusEnabled=false;h264Enabled=false;modes=0;rx.clear();
         if(client){auto *s=client;client=nullptr;s->disconnect(this);s->abort();s->deleteLater();}
         if(listener.isListening()){
             if(wasAuthenticated){closeQr();renewToken();}
@@ -189,7 +193,7 @@ class Window : public QWidget {
         listener.close();disconnectClient();token.clear();pairToken->clear();
         startButton->setEnabled(true);stopButton->setEnabled(false);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(true);
-        generateIdentity->setEnabled(true);
+        generateIdentity->setEnabled(true);h264Path->setEnabled(true);browseH264->setEnabled(true);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
         softcamPath->setEnabled(true);browseSoftcam->setEnabled(true);
@@ -211,6 +215,7 @@ class Window : public QWidget {
     }
     bool startMedia(){
         mediaError.clear();
+        if(h264Enabled&&(modes&2)&&!h264Decoder.start(h264Path->text().trimmed())){mediaError=h264Decoder.error();return false;}
         auto f=pcmFormat();
         if(opusEnabled&&(modes&1)){opusDecoder=std::make_unique<camrelay::Decoder>();if(!opusDecoder->ok()){mediaError="Opus decoder unavailable";return false;}}
         if(opusEnabled&&(modes&4)){opusEncoder=std::make_unique<camrelay::Encoder>();if(!opusEncoder->ok()){mediaError="Opus encoder unavailable";return false;}}
@@ -252,6 +257,15 @@ class Window : public QWidget {
 #endif
         return true;
     }
+    void publishFrame(const QImage &image){
+        if(isVisible())preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+#ifdef Q_OS_WIN
+        windowsCamera.push(image);
+#endif
+#ifdef Q_OS_LINUX
+        if(!videoNode->text().isEmpty()&&!virtualCamera.push(image))disconnectClient();
+#endif
+    }
     void handle(quint8 type,const QByteArray &data){
         if(!authenticated){
             const bool fresh=(type==1||type==8);
@@ -263,8 +277,8 @@ class Window : public QWidget {
             if(data.size()!=49||(!validFresh&&!validResume)){disconnectClient();return;}
             if(type==8&&!rememberPhone->isChecked()){send(7,"Remembering not allowed on PC");client->flush();disconnectClient();return;}
             const int flags=uchar(data[0]);
-            opusEnabled=(flags&0x80)!=0;modes=flags&7;
-            if(!modes||(flags&~0x87)||!startMedia()){
+            opusEnabled=(flags&0x80)!=0;h264Enabled=(flags&0x40)!=0;modes=flags&7;
+            if(!modes||(flags&~0xc7)||!startMedia()){
                 const auto reason=mediaError.isEmpty()?QString("Requested device or format unavailable"):mediaError;
                 send(7,reason.toUtf8());client->flush();disconnectClient();updateStatus(reason);return;
             }
@@ -306,19 +320,18 @@ class Window : public QWidget {
             if(audioPending.size()+pcm.size()>AudioLimit)audioPending.clear();
             audioPending+=pcm;return;
         }
-        if(type==3 && (modes&2) && !data.isEmpty()){
+        if(type==3 && (modes&2) && !h264Enabled && !data.isEmpty()){
             QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);
             QImageReader reader(&buffer,"jpeg");
             const QSize s=reader.size();
             if(!s.isValid()||s.width()>1920||s.height()>1080){disconnectClient();return;}
             QImage image=reader.read();if(image.isNull()){disconnectClient();return;}
-            if(isVisible())preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
-#ifdef Q_OS_WIN
-            windowsCamera.push(image);
-#endif
-#ifdef Q_OS_LINUX
-            if(!videoNode->text().isEmpty()&&!virtualCamera.push(image)){disconnectClient();return;}
-#endif
+            publishFrame(image);return;
+        }
+        if(type==14&&(modes&2)&&h264Enabled&&data.size()>5&&(data[0]==0||data[0]==1)){
+            QImage image;
+            if(!h264Decoder.decode(data.mid(1),image)){disconnectClient();return;}
+            if(!image.isNull())publishFrame(image);
             return;
         }
         disconnectClient();
@@ -359,7 +372,7 @@ class Window : public QWidget {
         renewToken();tokenTimer.start(120000);
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
-        showQr->setEnabled(true);generateIdentity->setEnabled(false);
+        showQr->setEnabled(true);generateIdentity->setEnabled(false);h264Path->setEnabled(false);browseH264->setEnabled(false);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(false);softcamPath->setEnabled(false);browseSoftcam->setEnabled(false);
 #endif
@@ -443,6 +456,14 @@ public:
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif
+        h264Path->setPlaceholderText("Optional OpenH264 2.7.0 library");
+        auto *h264Row=new QWidget;auto *h264Layout=new QHBoxLayout(h264Row);h264Layout->setContentsMargins(0,0,0,0);
+        h264Layout->addWidget(h264Path,1);h264Layout->addWidget(browseH264);
+        routing->addRow("Experimental H.264 decoder",h264Row);
+        connect(browseH264,&QPushButton::clicked,this,[this]{
+            const auto path=QFileDialog::getOpenFileName(this,"Select trusted OpenH264 2.7.0 library");
+            if(!path.isEmpty())h264Path->setText(path);
+        });
         mediaInfo->setWordWrap(true);routing->addRow(mediaInfo);
 #ifdef Q_OS_LINUX
         videoNode->setPlaceholderText("/dev/video10 (optional)");routing->addRow("v4l2loopback device",videoNode);

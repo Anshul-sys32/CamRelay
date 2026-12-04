@@ -34,3 +34,7 @@ The native desktop may load an explicitly selected, externally installed x64 Sof
 ## Codec step
 
 Both native clients build libopus v1.5.2 from the same pinned source. Android uses JNI ownership wrappers; desktop uses RAII. Audio packets are fixed 20 ms frames and decoded into the existing platform PCM paths. Codec negotiation is an authenticated capability bit; no codec is advertised via UDP discovery. This is an incremental compressed-audio transport, not RTP/WebRTC. Hardware H.264, UDP media security/congestion control and ICE remain open.
+
+## Experimental hardware video
+
+Android optionally routes Camera2 directly to a hardware MediaCodec AVC encoder surface, using callback-driven Annex B access units, cached SPS/PPS and bounded decode-order queue with IDR recovery. Desktop optionally loads a user-provided matching OpenH264 2.7.0 library using upstream version-pinned headers and decodes locally. JPEG remains default. This does not bundle OpenH264 binaries or claim Media Foundation/WebRTC integration. The hardware path requires real-device testing and review before release.

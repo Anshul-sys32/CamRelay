@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private var lastActive: Boolean? = null
     private var lastSwitching=false
     private lateinit var applyModes:Button
+    private lateinit var h264:CheckBox
     private fun refreshPairingButtons() {
         val available=!RelayService.active && PairingStore.load(this)!=null
         savedButton.isEnabled=available
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
             val active=RelayService.active
             start.isEnabled = !active
             scanQr.isEnabled = !active
+            h264.isEnabled=!active
             host.isEnabled=!active;pin.isEnabled=!active;token.isEnabled=!active;remember.isEnabled=!active
             val changing=RelayService.switching
             if((lastActive!=active&&active)||(lastSwitching&&!changing&&active)){
@@ -122,6 +124,7 @@ class MainActivity : Activity() {
         cam = option("Camera to PC", true)
         speaker = option("PC audio to phone")
         front = option("Use front camera")
+        h264 = option("Experimental hardware H.264 (requires PC decoder)")
         start = Button(this).apply { text = "Connect"; setOnClickListener { requestStart() }; body.addView(this) }
         applyModes=Button(this).apply { text="Apply modes to active connection";isEnabled=false;setOnClickListener{requestModeChange()};body.addView(this) }
         body.addView(Button(this).apply { text = "Stop streaming"; setOnClickListener { stopService(Intent(this@MainActivity, RelayService::class.java)) } })
@@ -166,6 +169,7 @@ class MainActivity : Activity() {
             putExtra("token", supplied); putExtra("modes", mask); putExtra("front", front.isChecked)
             putExtra("resume",saved!=null&&saved.token==supplied&&saved.pin==verifiedPin)
             putExtra("remember",remember.isChecked)
+            putExtra("h264",h264.isChecked)
         }
         try { startForegroundService(intent) }
         catch (e: Exception) { Toast.makeText(this, "Unable to start service: ${e.message}", Toast.LENGTH_LONG).show() }

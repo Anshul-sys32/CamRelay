@@ -31,3 +31,7 @@ Media queue policy: Android retains at most five pending audio packets and one l
 ## Opus capability
 
 Bit 7 in initial authentication mode byte requests native Opus audio; low bits still select modes, all other bits rejected. If set, types 2 and 4 carry one mono 48 kHz Opus packet representing exactly 960 samples (20 ms), 1..1275 bytes. Desktop and Android decode to PCM before playback. Type 11 mode changes do not carry the flag; codec choice remains fixed for the authenticated connection. Legacy initial auth without bit 7 continues to use PCM on new desktop. New Android does not silently downgrade to PCM. Video type 3 remains JPEG.
+
+## Optional AVC capability
+
+Bit 6 in initial auth requests H.264 video for the session. Desktop accepts only low mode bits and bits 6/7. If enabled, type 14 carries a byte 0 (dependent picture) or 1 (IDR) followed by one complete Annex B access unit. IDR must include SPS/PPS. Max frame size remains 1 MiB. Type 3 JPEG is allowed only without the flag. The sender queues at most four AVC access units in decode order; after overflow or connection reset it waits for IDR before enqueueing. Capability remains fixed across live mode switches. Current decoder and encoder are experimental; no RTP fragmentation, RTCP feedback or WebRTC.

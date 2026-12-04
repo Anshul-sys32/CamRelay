@@ -53,6 +53,7 @@ class RelayService : Service() {
     private data class ModeChange(val mask:Int,val front:Boolean)
     private val pending = AtomicReference<ModeChange?>(null)
     private var foregroundMask=0
+    private var useH264=false
     private val writeLock = Any()
     private val mediaQueue=MediaQueue()
     @Volatile private var connectionId=0L
@@ -111,6 +112,7 @@ class RelayService : Service() {
         val pin = intent?.getStringExtra("pin") ?: ""
         val token = intent?.getStringExtra("token") ?: ""
         val front = intent?.getBooleanExtra("front",false) ?: false
+        useH264=intent?.getBooleanExtra("h264",false) ?: false
         val resume = intent?.getBooleanExtra("resume",false) ?: false
         val remember = intent?.getBooleanExtra("remember",false) ?: false
         if (modes !in 1..7 || host.isBlank() || !pin.matches(Regex("[0-9a-f]{64}")) || !token.matches(Regex("[0-9a-f]{48}")) ||
@@ -204,7 +206,7 @@ class RelayService : Service() {
                     val input=DataInputStream(BufferedInputStream(tls.inputStream))
                     val out=DataOutputStream(BufferedOutputStream(tls.outputStream))
                     val auth=if(remembered)9 else if(remember)8 else 1
-                    write(out,auth,byteArrayOf((selectedModes or 0x80).toByte())+credential.toByteArray(Charsets.US_ASCII))
+                    write(out,auth,byteArrayOf((selectedModes or 0x80 or (if(useH264)0x40 else 0)).toByte())+credential.toByteArray(Charsets.US_ASCII))
                     val (ack,data)=read(input)
                     if(ack!=5)throw PairingFailure("Pairing rejected or PC media unavailable")
                     if(auth==8){
@@ -350,15 +352,17 @@ class RelayService : Service() {
         val facing=if(front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         val id=manager.cameraIdList.firstOrNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==facing }
             ?:throw IOException("Requested camera unavailable")
-        val sizes=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.JPEG)
-            ?:throw IOException("JPEG capture unavailable")
+        val map=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?:throw IOException("Camera output sizes unavailable")
+        val sizes=(if(useH264)map.getOutputSizes(MediaCodec::class.java) else map.getOutputSizes(ImageFormat.JPEG))
+            ?:throw IOException("Requested camera output unavailable")
         val size=sizes.filter{it.width<=1280&&it.height<=720}.minByOrNull{kotlin.math.abs(it.width*it.height-640*480)}
             ?:throw IOException("No suitable JPEG size")
-        val run=CameraRun(epoch,manager,id,size.width,size.height);cameraRun=run;run.start()
+        val run=CameraRun(epoch,manager,id,size.width,size.height,useH264);cameraRun=run;run.start()
     }
     // A camera generation owns its own handler, reader and device. A late callback
     // can never install a camera into a newer generation.
-    private inner class CameraRun(val epoch:Int,val manager:CameraManager,val id:String,val width:Int,val height:Int){
+    private inner class CameraRun(val epoch:Int,val manager:CameraManager,val id:String,val width:Int,val height:Int,val avc:Boolean){
         private val thread=HandlerThread("CamRelay-camera").apply{start()}
         private val handler=Handler(thread.looper)
         private val closed=CountDownLatch(1)
@@ -367,6 +371,7 @@ class RelayService : Service() {
         private var device:CameraDevice?=null
         private var session:CameraCaptureSession?=null
         private var images:ImageReader?=null
+        private var h264Encoder:HardwareAvcEncoder?=null
         private fun valid()=running.get()&&generation.get()==epoch&&!stopping
         private fun finished(){closed.countDown();thread.quitSafely()}
         private fun closeOnThread(){
@@ -376,6 +381,8 @@ class RelayService : Service() {
             session=null
             try{images?.close()}catch(_:Exception){}
             images=null
+            try{h264Encoder?.close()}catch(_:Exception){}
+            h264Encoder=null
             val current=device
             if(current!=null){try{current.close()}catch(_:Exception){finished()}}
             else if(!opening)finished()
@@ -388,20 +395,29 @@ class RelayService : Service() {
             handler.post{
                 if(!valid()){closeOnThread();return@post}
                 try{
-                    val reader=ImageReader.newInstance(width,height,ImageFormat.JPEG,2)
-                    images=reader
-                    var last=0L
-                    reader.setOnImageAvailableListener({source->
-                        try{
-                            source.acquireLatestImage()?.use{image->
-                                val now=SystemClock.elapsedRealtime()
-                                if(valid()&&now-last>=100){
-                                    last=now;val buf=image.planes[0].buffer
-                                    if(buf.remaining() in 1..MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);enqueue(3,bytes,epoch)}
+                    val target=if(avc){
+                        val encoder=HardwareAvcEncoder(width,height,handler,{packet->
+                            if(valid())enqueue(14,packet,epoch)
+                        },{error->captureFailure(epoch,error)})
+                        h264Encoder=encoder
+                        encoder.surface
+                    }else{
+                        val reader=ImageReader.newInstance(width,height,ImageFormat.JPEG,2)
+                        images=reader
+                        var last=0L
+                        reader.setOnImageAvailableListener({source->
+                            try{
+                                source.acquireLatestImage()?.use{image->
+                                    val now=SystemClock.elapsedRealtime()
+                                    if(valid()&&now-last>=100){
+                                        last=now;val buf=image.planes[0].buffer
+                                        if(buf.remaining() in 1..MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);enqueue(3,bytes,epoch)}
+                                    }
                                 }
-                            }
-                        }catch(e:Exception){captureFailure(epoch,e)}
-                    },handler)
+                            }catch(e:Exception){captureFailure(epoch,e)}
+                        },handler)
+                        reader.surface
+                    }
                     opening=true
                     manager.openCamera(id,object:CameraDevice.StateCallback(){
                         override fun onOpened(opened:CameraDevice){
@@ -412,12 +428,12 @@ class RelayService : Service() {
                             }
                             try{
                                 @Suppress("DEPRECATION")
-                                opened.createCaptureSession(listOf(reader.surface),object:CameraCaptureSession.StateCallback(){
+                                opened.createCaptureSession(listOf(target),object:CameraCaptureSession.StateCallback(){
                                     override fun onConfigured(configured:CameraCaptureSession){
                                         if(!valid()){configured.close();return}
                                         session=configured
                                         try{
-                                            val request=opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(reader.surface)}
+                                            val request=opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(target)}
                                             configured.setRepeatingRequest(request.build(),null,handler)
                                         }catch(e:Exception){captureFailure(epoch,e)}
                                     }

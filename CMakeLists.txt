@@ -5,6 +5,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Network Multimedia)
 include(native/opus.cmake)
 include(FetchContent)
+# Header-only import for the optional, user-installed native decoder.
+FetchContent_Declare(openh264_headers
+  GIT_REPOSITORY https://github.com/cisco/openh264.git
+  GIT_TAG v2.7.0
+  GIT_SHALLOW TRUE
+  SOURCE_SUBDIR camrelay-headers-only)
+FetchContent_MakeAvailable(openh264_headers)
 FetchContent_Declare(qrcode
   GIT_REPOSITORY https://github.com/nayuki/QR-Code-generator.git
   GIT_TAG v1.8.0
@@ -12,7 +19,7 @@ FetchContent_Declare(qrcode
 FetchContent_MakeAvailable(qrcode)
 add_executable(camrelay WIN32 desktop/main.cpp ${qrcode_SOURCE_DIR}/cpp/qrcodegen.cpp)
 target_include_directories(camrelay PRIVATE ${qrcode_SOURCE_DIR}/cpp)
-target_include_directories(camrelay PRIVATE native)
+target_include_directories(camrelay PRIVATE native ${openh264_headers_SOURCE_DIR}/codec/api)
 target_link_libraries(camrelay PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia opus)
 include(CTest)
 if(BUILD_TESTING)
