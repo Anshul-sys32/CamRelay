@@ -22,6 +22,32 @@ jobs:
           modules: 'qtmultimedia'
       - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build --config Release --parallel 2
+      - name: Stage Windows portable build
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/camrelay.exe dist/
+          windeployqt --release --no-translations --dir dist dist/camrelay.exe
+          Copy-Item README.md dist/
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: CamRelay-windows-portable
+          path: dist/
+          if-no-files-found: error
+      - name: Stage Linux native build (requires Qt runtime)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p dist
+          cp build/camrelay README.md dist/
+          tar -czf CamRelay-linux-x86_64.tar.gz -C dist .
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: CamRelay-linux-x86_64
+          path: CamRelay-linux-x86_64.tar.gz
+          if-no-files-found: error
   android:
     runs-on: ubuntu-latest
     steps:

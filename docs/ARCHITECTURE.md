@@ -18,3 +18,7 @@ Native UDP IPv4 request/reply on desktop port 8444, active only while listening.
 ## Pairing lifecycle
 
 QR provides out-of-band address, certificate pin and initial token. A TLS-authenticated enrollment can issue a separate high-entropy persistent credential with explicit PC and Android permission. Desktop keeps a hash in user settings; Android uses Keystore AES-GCM. No token is sent on discovery. Reconnect attempts only while a user-started foreground session remains active, with backoff and a 90-second window. The native capture sources stay alive during retry, dropping data without a connected output. Physical lifecycle and security testing are still required.
+
+## Windows audio and desktop identity
+
+Windows speaker mode can use shared-mode WASAPI loopback on the default multimedia render endpoint. Capture is polled from the Qt timer in bounded batches; audio engine format conversion requests the existing 48 kHz mono PCM protocol. The alternate selected input stays available. Sharing is explicitly enabled; default output feedback guard rejects simultaneous phone mic playback into Qt's default output, but users must still route to a separate virtual input. Device invalidation tears down the session. The GUI optionally generates a persistent local certificate via a bounded OpenSSL subprocess; keys remain in the user's application-data directory and are never overwritten. This is not an installer or a native virtual camera implementation.

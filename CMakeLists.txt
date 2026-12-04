@@ -12,3 +12,7 @@ FetchContent_MakeAvailable(qrcode)
 add_executable(camrelay WIN32 desktop/main.cpp ${qrcode_SOURCE_DIR}/cpp/qrcodegen.cpp)
 target_include_directories(camrelay PRIVATE ${qrcode_SOURCE_DIR}/cpp)
 target_link_libraries(camrelay PRIVATE Qt6::Widgets Qt6::Network Qt6::Multimedia)
+
+if(WIN32)
+  target_link_libraries(camrelay PRIVATE ole32 uuid)
+endif()

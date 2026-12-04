@@ -7,10 +7,15 @@
 - [x] Native Qt Widgets receiver, TLS pairing, audio devices and tray source
 - [x] Linux v4l2loopback output source
 - [x] Native build configuration and protocol documentation
-- [ ] Confirm Android/desktop compilation and CI results
+- [x] Android/Windows/Linux compilation verified on b47eac2 (run 47380120072)
+- [ ] Verify latest WASAPI/identity/artifact workflow
 - [ ] Physical device streaming, screen-off, tray and long-duration testing
 - [ ] Fix hardware lifecycle and latency issues discovered in tests
-- [ ] Windows virtual camera and native WASAPI loopback
+- [x] Native Windows WASAPI default playback loopback source
+- [x] Desktop GUI local certificate generation/reuse (OpenSSL executable required)
+- [x] CI portable Windows and Linux artifact staging configured
+- [ ] Test native WASAPI on real hardware, endpoint changes and feedback
+- [ ] Windows virtual camera
 - [ ] Automatic Linux virtual device setup, resampling, robust device changes
 - [ ] Native WebRTC with Opus/H.264, bounded queues and adaptive transport
 - [x] Native two-way LAN discovery using UDP broadcast/unicast; manual IP fallback
@@ -24,3 +29,5 @@ Status: source implementation, not a tested production application. The temporar
 Previous native commit 5e1bbd8: Windows and Linux build jobs passed; Android failed at SDK setup (obsolete `tools` package), before compilation. Updated workflow uses the runner's preinstalled Android SDK; new build results pending.
 
 Discovery commit e39e5ad: Windows/Linux builds passed; Android failed before compilation because sdkmanager was not on PATH. Workflow now resolves the installed SDK directly and skips package installation when already present. New build results pending.
+
+Pairing and UI commit b47eac2: all three jobs succeeded in run 47380120072. New sprint adds WASAPI capture, persistent local certificate setup and desktop artifacts; hardware and clean-machine validation are pending. Next: Windows Media Foundation virtual camera (requires actual COM media source and registration), codec transport migration, live mode switching, signed installer/AppImage.

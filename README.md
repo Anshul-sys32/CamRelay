@@ -2,7 +2,7 @@
 
 Native Android and desktop media relay. No browser, WebView, local web server or JavaScript runtime.
 
-**Experimental native MVP source; builds and hardware streaming are not yet verified.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
+**Experimental native MVP. Earlier Android, Windows and Linux builds passed; new changes and hardware streaming require validation.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
 
 ## Build
 
@@ -19,7 +19,7 @@ Android: open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 
 
 ## Pair
 
-Generate a development RSA TLS certificate on the PC:
+Click **Create / use local certificate** on the desktop (requires the OpenSSL executable on PATH). The app generates a local RSA identity in its per-user application-data directory and reuses it on future launches. Existing keys are not overwritten. Alternatively generate a development RSA TLS certificate manually:
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=CamRelay"
 ```
@@ -33,7 +33,7 @@ Android streaming lives in a foreground service, not the Activity. A persistent 
 
 * Phone mic -> selected desktop audio output. Windows: select an installed VB-CABLE CABLE Input; other applications select CABLE Output as microphone. Linux: create a virtual sink using PipeWire/PulseAudio compatibility and select its monitor as microphone in the target app. External virtual devices are not installed by CamRelay.
 * Phone camera -> desktop preview and experimental Linux v4l2loopback YUYV output. Create a loopback device separately, e.g. `sudo modprobe v4l2loopback video_nr=10 card_label=CamRelay exclusive_caps=1`, ensure access, then enter /dev/video10 before listening. Windows virtual camera is not implemented.
-* PC audio -> phone: explicitly enable sharing and select an audio capture device (e.g. a PipeWire sink monitor or an available Windows loopback/stereo-mix source). Native WASAPI loopback and automatic device routing are pending. No hidden capture.
+* PC audio -> phone: explicitly enable sharing and select an audio capture device (e.g. a PipeWire sink monitor or an available Windows loopback/stereo-mix source). Windows offers native WASAPI loopback of the default multimedia playback endpoint; no Stereo Mix required. Enable PC audio sharing and leave Capture default Windows playback checked. For simultaneous mic and speaker, select a separate virtual mic output (VB-CABLE) to avoid direct feedback. The Windows audio engine is requested to convert to 48 kHz mono PCM; unsupported endpoints report an error. Default-device changes and protected audio may interrupt or prevent capture; automatic routing is pending. No hidden capture.
 
 All audio devices must support 48 kHz mono signed 16-bit PCM. Current camera uses JPEG frames capped at 10 fps (actual rate depends on device); camera orientation, H.264/Opus, WebRTC, congestion control remain planned. TLS TCP is a temporary native integration transport, not a final latency solution.
 
@@ -46,3 +46,7 @@ Open the Android app and start listening on the PC. The phone sends IPv4 UDP dis
 ## QR pairing and reconnect
 
 With the PC listening, click Show pairing QR, select the LAN IP and scan from CamRelay on Android. Only scan a QR displayed directly on your own PC; it contains a pairing secret. Select modes and connect. Manual pin/token entry is still available. The QR display closes after 60 seconds; its token remains valid until successful pairing/disconnect or stopping the listener. The PC can allow remembering one phone; a new remembered phone replaces it. Android encrypts the separate credential using Android Keystore-backed AES-GCM; PC stores only its SHA-256 hash in user settings. Use remembered credentials to reconnect later, optionally selecting a new IP manually. Forget on PC revokes saved access; forget on phone removes local credentials. Revoke on both for full unpairing. A remembered active session retries network interruptions at the same address for up to approximately 90 seconds with capped backoff; mic/camera stay active under the notification and discard media while offline. Stop streaming explicitly to end retries; PC Stop sends a best-effort stop frame. Changed IP during a background session and seamless capture restart remain pending. QR generation uses Nayuki QR Code generator v1.8.0 (MIT); scanning uses JourneyApps ZXing Android Embedded 4.3.0 (Apache-2.0). First desktop configure needs access to the dependency repository.
+
+## Build artifacts
+
+The Native builds workflow uploads an Android debug APK, a Windows portable directory with Qt runtime deployment, and a Linux x86-64 tarball (requires compatible Qt 6 libraries/plugins and system dependencies). Download from a successful GitHub Actions run. The Windows package is not a signed installer, and OpenSSL command-line availability, TLS backends and virtual-device setup still depend on the target machine. No AppImage is claimed yet. Runtime validation on clean machines remains pending.

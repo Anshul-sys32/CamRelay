@@ -6,6 +6,10 @@
 #include <memory>
 #include "discovery.h"
 #include "pairingqr.h"
+#include "identity.h"
+#ifdef Q_OS_WIN
+#include "wasapi_loopback.h"
+#endif
 #ifdef Q_OS_LINUX
 #include <fcntl.h>
 #include <unistd.h>
@@ -118,7 +122,14 @@ class Window : public QWidget {
     QLineEdit *videoNode=new QLineEdit;
     QComboBox *outputs=new QComboBox, *inputs=new QComboBox;
     QPushButton *startButton=new QPushButton("Start listening"), *stopButton=new QPushButton("Stop / disconnect");
-    QCheckBox *allowSpeaker=new QCheckBox("Allow paired phone to receive selected PC audio input");
+    QCheckBox *allowSpeaker=new QCheckBox("Allow paired phone to receive PC audio");
+    QPushButton *generateIdentity=new QPushButton("Create / use local certificate");
+    QLabel *mediaInfo=new QLabel;
+    QString mediaError;
+#ifdef Q_OS_WIN
+    QCheckBox *systemAudio=new QCheckBox("Capture default Windows playback (WASAPI)");
+    WasapiLoopback loopback;
+#endif
     QList<QAudioDevice> outputDevices,inputDevices;
     std::unique_ptr<QAudioSink> sink;
     std::unique_ptr<QAudioSource> source;
@@ -134,6 +145,9 @@ class Window : public QWidget {
     }
     void stopMedia(){
         pump.stop();
+#ifdef Q_OS_WIN
+        loopback.stop();
+#endif
         if(source) source->stop();
         if(sink) sink->stop();
         source.reset();sink.reset();sinkIo=nullptr;
@@ -142,6 +156,7 @@ class Window : public QWidget {
         virtualCamera.closeDevice();
 #endif
         preview->clear();preview->setText("Camera preview");
+        mediaInfo->clear();
     }
     void disconnectClient(){
         const bool wasAuthenticated=authenticated;
@@ -161,9 +176,19 @@ class Window : public QWidget {
         listener.close();disconnectClient();token.clear();pairToken->clear();
         startButton->setEnabled(true);stopButton->setEnabled(false);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(true);
+        generateIdentity->setEnabled(true);
+#ifdef Q_OS_WIN
+        systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
+#endif
         updateStatus("Stopped");
     }
+    void queueCaptured(const QByteArray &bytes){
+        capturePending+=bytes;
+        if(capturePending.size()>AudioLimit*2)capturePending=capturePending.right(AudioLimit);
+        while(capturePending.size()>=1920){send(4,capturePending.left(1920));capturePending.remove(0,1920);}
+    }
     bool startMedia(){
+        mediaError.clear();
         auto f=pcmFormat();
         if(modes&1){
             if(outputs->currentIndex()<0)return false;
@@ -172,17 +197,28 @@ class Window : public QWidget {
             pump.start(10);
         }
         if(modes&4){
-            if(!allowSpeaker->isChecked()||inputs->currentIndex()<0)return false;
+            if(!allowSpeaker->isChecked()){mediaError="PC audio sharing is disabled";return false;}
+#ifdef Q_OS_WIN
+            if(systemAudio->isChecked()){
+                // Avoid the common direct feedback path when phone mic is played
+                // through the same default playback endpoint that we capture.
+                if((modes&1)&&outputs->currentIndex()>=0&&outputDevices.at(outputs->currentIndex())==QMediaDevices::defaultAudioOutput()){
+                    mediaError="Choose a separate virtual mic output before enabling mic + system audio";return false;
+                }
+                if(!loopback.start()){mediaError=loopback.error();return false;}
+                pump.start(10);mediaInfo->setText("Speaker: WASAPI default playback");
+            }else
+#endif
+            {
+            if(inputs->currentIndex()<0){mediaError="Select a PC audio input";return false;}
             auto d=inputDevices.at(inputs->currentIndex());if(!d.isFormatSupported(f))return false;
             source=std::make_unique<QAudioSource>(d,f);source->setBufferSize(4800);
             auto *io=source->start();if(!io)return false;
             connect(io,&QIODevice::readyRead,this,[this,io]{
-                capturePending+=io->readAll();
-                if(capturePending.size()>AudioLimit*2)capturePending.clear();
-                while(capturePending.size()>=1920){
-                    send(4,capturePending.left(1920));capturePending.remove(0,1920);
-                }
+                queueCaptured(io->readAll());
             });
+            mediaInfo->setText("Speaker: selected capture device");
+            }
         }
 #ifdef Q_OS_LINUX
         if((modes&2)&&!videoNode->text().isEmpty()&&!virtualCamera.openDevice(videoNode->text()))return false;
@@ -200,7 +236,10 @@ class Window : public QWidget {
             if(data.size()!=49||(!validFresh&&!validResume)){disconnectClient();return;}
             if(type==8&&!rememberPhone->isChecked()){send(7,"Remembering not allowed on PC");client->flush();disconnectClient();return;}
             modes=uchar(data[0]);
-            if(!modes||(modes&~7)||!startMedia()){send(7,"Requested device or format unavailable");client->flush();disconnectClient();return;}
+            if(!modes||(modes&~7)||!startMedia()){
+                const auto reason=mediaError.isEmpty()?QString("Requested device or format unavailable"):mediaError;
+                send(7,reason.toUtf8());client->flush();disconnectClient();updateStatus(reason);return;
+            }
             QByteArray credential;
             if(type==8){
                 credential=randomToken();
@@ -267,7 +306,10 @@ class Window : public QWidget {
         token=randomToken();pairToken->setText(QString::fromLatin1(token));
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
-        showQr->setEnabled(true);
+        showQr->setEnabled(true);generateIdentity->setEnabled(false);
+#ifdef Q_OS_WIN
+        systemAudio->setEnabled(false);
+#endif
         const bool found=discovery.start();
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
     }
@@ -282,7 +324,19 @@ public:
         auto *layout=new QVBoxLayout(this);
         auto *title=new QLabel("<h1>CamRelay</h1><p>Native local media relay</p>");layout->addWidget(title);
         auto *form=new QFormLayout;
-        certificate->setText("cert.pem");privateKey->setText("key.pem");pin->setReadOnly(true);pairToken->setReadOnly(true);
+        const auto identity=localIdentity(false);
+        certificate->setText(identity.ok()?identity.certificate:QString("cert.pem"));
+        privateKey->setText(identity.ok()?identity.key:QString("key.pem"));
+        pin->setReadOnly(true);pairToken->setReadOnly(true);
+        connect(generateIdentity,&QPushButton::clicked,this,[this]{
+            if(listener.isListening())return;
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const auto identity=localIdentity(true);
+            QApplication::restoreOverrideCursor();
+            if(!identity.ok()){QMessageBox::warning(this,"Local certificate",identity.error);return;}
+            certificate->setText(identity.certificate);privateKey->setText(identity.key);
+            updateStatus("Local certificate ready; start listening");
+        });
         pairToken->setEchoMode(QLineEdit::Password);auto *reveal=new QCheckBox("Show pairing token");
         connect(reveal,&QCheckBox::toggled,this,[this](bool checked){pairToken->setEchoMode(checked?QLineEdit::Normal:QLineEdit::Password);});
         outputDevices=QMediaDevices::audioOutputs();inputDevices=QMediaDevices::audioInputs();
@@ -316,13 +370,21 @@ public:
             try{qrDialog=showPairingQr(this,ip,pin->text(),QString::fromLatin1(token));}
             catch(const std::exception &){QMessageBox::warning(this,"CamRelay","Unable to generate QR code.");}
         });
-        form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
+        form->addRow(generateIdentity);form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
         form->addRow("SHA-256 certificate pin",pin);form->addRow("Pairing token",pairToken);form->addRow(reveal);
         form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);
+#ifdef Q_OS_WIN
+        form->addRow(systemAudio);systemAudio->setChecked(true);
+        connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
+        inputs->setEnabled(false);
+#endif
+        mediaInfo->setWordWrap(true);form->addRow(mediaInfo);
 #ifdef Q_OS_LINUX
         videoNode->setPlaceholderText("/dev/video10 (optional)");form->addRow("v4l2loopback device",videoNode);
 #endif
-        layout->addLayout(form);layout->addWidget(startButton);layout->addWidget(stopButton);layout->addWidget(status);
+        auto *settingsPane=new QWidget;settingsPane->setLayout(form);
+        auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(settingsPane);
+        layout->addWidget(scroll,2);layout->addWidget(startButton);layout->addWidget(stopButton);layout->addWidget(status);
         preview->setMinimumSize(320,200);preview->setAlignment(Qt::AlignCenter);layout->addWidget(preview,1);
         stopButton->setEnabled(false);
         listener.accept=[this](qintptr fd){accept(fd);};
@@ -330,6 +392,13 @@ public:
         connect(stopButton,&QPushButton::clicked,this,[this]{stopAll();});
         connect(&heartbeat,&QTimer::timeout,this,[this]{if(!client)return;if(lastRx.elapsed()>15000||(!authenticated&&lastRx.elapsed()>10000)){disconnectClient();return;}if(authenticated)send(6);});
         connect(&pump,&QTimer::timeout,this,[this]{
+#ifdef Q_OS_WIN
+            if(loopback.active()){
+                QByteArray captured;
+                if(!loopback.poll(captured)){const auto reason=loopback.error();disconnectClient();updateStatus(reason);return;}
+                queueCaptured(captured);
+            }
+#endif
             if(!sinkIo||audioPending.isEmpty())return;
             auto n=qMin<qsizetype>(audioPending.size(),sink->bytesFree());n-=n%2;
             if(n>0){auto written=sinkIo->write(audioPending.constData(),n);if(written>0)audioPending.remove(0,written);}
