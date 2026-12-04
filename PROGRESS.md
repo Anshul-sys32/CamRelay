@@ -1,20 +1,18 @@
 # CamRelay progress
 
-## Milestone 0: browser transport spike
+## Native rewrite
 
-- [x] Repository architecture and roadmap
-- [x] HTTPS signaling with independent random role tokens
-- [x] Offer/answer exchange and local-only ICE configuration
-- [x] Browser UI and media track wiring for phone mic/camera and PC display audio
-- [x] Signaling unit tests authored
-- [ ] Run unit tests and JS syntax checks in CI
-- [ ] Verify actual Android/Windows/Linux end-to-end streaming and TLS setup
-- [ ] Native Android app
-- [ ] Native desktop client
-- [ ] Windows/Linux virtual audio and camera devices
-- [ ] mDNS, QR pairing, persistent authenticated identity and reconnect
-- [ ] Packaging, installers and performance benchmarks
+- [x] Remove browser prototype from main (retained in Git history)
+- [x] Native Android activity, camera/mic/player and foreground service source
+- [x] Native Qt Widgets receiver, TLS pairing, audio devices and tray source
+- [x] Linux v4l2loopback output source
+- [x] Native build configuration and protocol documentation
+- [ ] Confirm Android/desktop compilation and CI results
+- [ ] Physical device streaming, screen-off, tray and long-duration testing
+- [ ] Fix hardware lifecycle and latency issues discovered in tests
+- [ ] Windows virtual camera and native WASAPI loopback
+- [ ] Automatic Linux virtual device setup, resampling, robust device changes
+- [ ] Native WebRTC with Opus/H.264, bounded queues and adaptive transport
+- [ ] QR pairing, mDNS, reconnection and installers
 
-Implemented source is not equivalent to verified streaming. Current browser spike is a single-use pairing and does not supply native virtual devices.
-
-Resume: run tests, establish trusted TLS on both physical devices, test mic/camera first, then PC audio capture; record browser/OS, errors and observed metrics. Do not claim native functionality until system device integration is verified.
+Status: source implementation, not a tested production application. The temporary transport uses TLS TCP/JPEG/PCM rather than WebRTC. Background service and tray are implemented in source but OS behavior is not yet tested.

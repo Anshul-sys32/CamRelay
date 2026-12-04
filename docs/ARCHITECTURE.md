@@ -1,29 +1,12 @@
-# Architecture
+# Native architecture
 
-## Target product
+Android Activity -> foreground RelayService -> Camera2 JPEG / AudioRecord PCM / AudioTrack playback -> pinned TLS socket.
+Desktop Qt Widgets -> TLS listener -> bounded frame parser -> QAudioSink / QAudioSource / JPEG preview / Linux v4l2loopback.
 
-Android microphone and camera -> WebRTC -> PC virtual capture devices.
-PC audio -> WebRTC -> Android speaker. A single peer connection can carry all three directions.
+Both clients have native platform UI, no WebView. Android starts the service only from explicit user action with appropriate runtime permissions and foreground types. The desktop keeps the window and streaming session alive when hidden in the system tray. Neither side silently starts capture on boot.
 
-Native target: Kotlin + Jetpack Compose + maintained Android WebRTC distribution; desktop Rust + Tauri/React with a native media backend (select after a codec/latency integration spike). Pin all dependency versions once selected. Do not assume a Rust WebRTC library supplies hardware encoders or decoded PCM/video automatically.
+The current protocol is a native integration baseline, not WebRTC. Single TCP stream can cause head-of-line blocking. JPEG and PCM are bandwidth-heavy; synchronous camera/mic sends can block one another. Move to native WebRTC or separate bounded media channels after validation, with Opus/H.264, pacing, jitter management, capture orientation and hardware encoding.
 
-Windows: WASAPI capture/loopback; initially route decoded PCM to VB-CABLE **CABLE Input**, applications capture CABLE Output. Windows 11 Media Foundation virtual camera or a documented Windows 10 fallback. Distribution of third-party drivers requires license review; no driver bundled here.
-Linux: PipeWire virtual source and sink monitor, v4l2loopback camera; handle permissions and distro differences. USB tethering uses the same IP transport; direct USB is separate work.
+Security: TLS 1.2+; Android verifies the exact SHA-256 leaf certificate pin obtained directly from desktop before sending the token. Desktop uses a random 192-bit single-session token, changes it after disconnect, accepts one client, and validates frame sizes/types. A trusted LAN is still required; hostile network/DoS hardening and pairing identity persistence are not complete. No telemetry, recording or cloud service.
 
-## Current transport spike
-
-Python HTTPS signaling -> role-specific 256-bit random bearer tokens -> one offer/answer exchange, non-trickle ICE. Browser WebRTC supplies DTLS-SRTP media encryption, codec negotiation, capture, decoding and rendering. No external ICE servers. Browser audio and video codec negotiation is not forced to Opus/H.264. A real native implementation should negotiate Opus 48 kHz and H.264 where supported, with fallback or clear errors.
-
-The PC prepares first; the phone offers send-only mic and camera, and optional receive-only audio. The PC answers and attaches captured display audio to the designated transceiver. Signaling is ephemeral, no media is intentionally stored. Pairing links are separate, single-session credentials. HTTPS certificates must be trusted out-of-band. A device with access to a role token can impersonate that role; do not share links. The development server is not hardened against hostile clients or denial of service.
-
-## Milestones
-
-1. Validate browser signaling, audio/video directions, packet loss, reconnect failure behavior, USB tethered IP, secure context setup.
-2. Native Android client with microphone/camera foreground service, permission lifecycle, audio routing, device controls, no background capture without user action.
-3. Native desktop media pipeline and OS-specific virtual devices; choose libraries after decoding/encoding spike.
-4. mDNS discovery, authenticated device identity, QR pairing, reconnect with session epochs and ICE restart, configurable buffering and codec preferences.
-5. Native installers, CI builds, physical device tests, latency and CPU measurements, security and dependency audits.
-
-## Acceptance
-
-Measure end-to-end latency rather than treating ICE RTT as media latency. Verify simultaneous mic/camera/speaker, 30-minute sessions, disconnect and resource cleanup, screen lock, permissions denied, device changes, network loss, and virtual devices recognized by common conferencing tools. No target numbers are measured yet.
+Next: verify builds, fix hardware lifecycle races, test actual device capture/lock-screen behavior, native WASAPI loopback and Windows virtual camera, PipeWire routing, real reconnect and discovery, installers, latency measurement and long-duration tests. Do not copy private NFaNG code into this public repository without explicit approval.

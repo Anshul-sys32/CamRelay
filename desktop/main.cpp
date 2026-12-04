@@ -1,0 +1,290 @@
+#include <QtWidgets>
+#include <QtNetwork>
+#include <QtMultimedia>
+#include <QtEndian>
+#include <functional>
+#include <memory>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/videodev2.h>
+#include <cerrno>
+#endif
+
+static constexpr int Limit = 1024 * 1024;
+static constexpr int AudioLimit = 9600;
+static constexpr int Port = 8443;
+static QByteArray frame(quint8 type, const QByteArray &data = {}) {
+    QByteArray out(5, '\0');
+    out[0] = char(type);
+    qToBigEndian<quint32>(quint32(data.size()), reinterpret_cast<uchar*>(out.data()+1));
+    out += data;
+    return out;
+}
+static QByteArray randomToken() {
+    QByteArray bytes(24, '\0');
+    for (char &c : bytes) c = char(QRandomGenerator::system()->bounded(256));
+    return bytes.toHex();
+}
+static bool equalToken(const QByteArray &a, const QByteArray &b) {
+    if (a.size()!=b.size()) return false;
+    unsigned diff=0;
+    for (qsizetype i=0;i<a.size();++i) diff |= uchar(a[i]) ^ uchar(b[i]);
+    return diff==0;
+}
+static QAudioFormat pcmFormat() {
+    QAudioFormat f; f.setSampleRate(48000); f.setChannelCount(1);
+    f.setSampleFormat(QAudioFormat::Int16); return f;
+}
+class Listener : public QTcpServer {
+public:
+    std::function<void(qintptr)> accept;
+    using QTcpServer::QTcpServer;
+protected:
+    void incomingConnection(qintptr fd) override { accept(fd); }
+};
+#ifdef Q_OS_LINUX
+class VirtualCamera {
+    int fd=-1;
+    int width=0, height=0, stride=0, size=0;
+public:
+    ~VirtualCamera(){closeDevice();}
+    void closeDevice(){if(fd>=0) ::close(fd); fd=-1;}
+    bool openDevice(const QString &path) {
+        closeDevice();
+        // Require a conventional video node; never open arbitrary files.
+        if (!QRegularExpression("^/dev/video[0-9]+$").match(path).hasMatch()) return false;
+        fd=::open(QFile::encodeName(path).constData(), O_RDWR|O_NONBLOCK|O_CLOEXEC);
+        if(fd<0) return false;
+        v4l2_capability cap{};
+        if(ioctl(fd,VIDIOC_QUERYCAP,&cap)<0 ||
+           QByteArray(reinterpret_cast<const char*>(cap.driver),int(sizeof cap.driver)).split('\0').first()!="v4l2 loopback") {
+            closeDevice();return false;
+        }
+        v4l2_format fmt{};fmt.type=V4L2_BUF_TYPE_VIDEO_OUTPUT;
+        fmt.fmt.pix.width=640;fmt.fmt.pix.height=480;fmt.fmt.pix.pixelformat=V4L2_PIX_FMT_YUYV;
+        fmt.fmt.pix.field=V4L2_FIELD_NONE;
+        if(ioctl(fd,VIDIOC_S_FMT,&fmt)<0 || fmt.fmt.pix.pixelformat!=V4L2_PIX_FMT_YUYV) {closeDevice();return false;}
+        width=int(fmt.fmt.pix.width);height=int(fmt.fmt.pix.height);
+        stride=int(fmt.fmt.pix.bytesperline);size=int(fmt.fmt.pix.sizeimage);
+        if(width<=0||height<=0||width>1920||height>1080||width%2||stride<width*2||stride>8192||size<stride*height||size>16*1024*1024){closeDevice();return false;}
+        return true;
+    }
+    bool push(const QImage &image) {
+        if(fd<0) return false;
+        QImage rgb=image.scaled(width,height,Qt::IgnoreAspectRatio,Qt::FastTransformation).convertToFormat(QImage::Format_RGB888);
+        QByteArray raw(size,'\0');
+        auto y=[](int r,int g,int b){return qBound(16,(66*r+129*g+25*b+128)/256+16,235);};
+        auto u=[](int r,int g,int b){return qBound(16,(-38*r-74*g+112*b+128)/256+128,240);};
+        auto v=[](int r,int g,int b){return qBound(16,(112*r-94*g-18*b+128)/256+128,240);};
+        for(int j=0;j<height;++j){
+            const uchar *p=rgb.constScanLine(j);
+            uchar *o=reinterpret_cast<uchar*>(raw.data()+j*stride);
+            for(int i=0;i<width;i+=2,p+=6,o+=4){
+                o[0]=y(p[0],p[1],p[2]);o[1]=(u(p[0],p[1],p[2])+u(p[3],p[4],p[5]))/2;
+                o[2]=y(p[3],p[4],p[5]);o[3]=(v(p[0],p[1],p[2])+v(p[3],p[4],p[5]))/2;
+            }
+        }
+        auto written=::write(fd,raw.constData(),size);
+        return written==size || (written<0 && (errno==EAGAIN||errno==EWOULDBLOCK));
+    }
+};
+#endif
+class Window : public QWidget {
+    Listener listener;
+    QSslSocket *client=nullptr;
+    QSslCertificate cert;
+    QSslKey key;
+    QByteArray token, rx, audioPending, capturePending;
+    bool authenticated=false, quitting=false;
+    int modes=0;
+    QElapsedTimer lastRx;
+    QTimer heartbeat, pump;
+    QSystemTrayIcon tray;
+    QMenu trayMenu;
+    QLabel *status=new QLabel("Stopped"), *preview=new QLabel("Camera preview");
+    QLineEdit *certificate=new QLineEdit, *privateKey=new QLineEdit;
+    QLineEdit *pin=new QLineEdit, *pairToken=new QLineEdit;
+    QLineEdit *videoNode=new QLineEdit;
+    QComboBox *outputs=new QComboBox, *inputs=new QComboBox;
+    QPushButton *startButton=new QPushButton("Start listening"), *stopButton=new QPushButton("Stop / disconnect");
+    QCheckBox *allowSpeaker=new QCheckBox("Allow paired phone to receive selected PC audio input");
+    QList<QAudioDevice> outputDevices,inputDevices;
+    std::unique_ptr<QAudioSink> sink;
+    std::unique_ptr<QAudioSource> source;
+    QIODevice *sinkIo=nullptr;
+#ifdef Q_OS_LINUX
+    VirtualCamera virtualCamera;
+#endif
+    void updateStatus(const QString &s){status->setText(s);tray.setToolTip("CamRelay: "+s);}
+    void send(quint8 type,const QByteArray &data={}){
+        if(client && client->isEncrypted() && client->bytesToWrite()<128*1024) client->write(frame(type,data));
+    }
+    void stopMedia(){
+        pump.stop();
+        if(source) source->stop();
+        if(sink) sink->stop();
+        source.reset();sink.reset();sinkIo=nullptr;
+        audioPending.clear();capturePending.clear();
+#ifdef Q_OS_LINUX
+        virtualCamera.closeDevice();
+#endif
+        preview->clear();preview->setText("Camera preview");
+    }
+    void disconnectClient(){
+        heartbeat.stop();stopMedia();authenticated=false;modes=0;rx.clear();
+        if(client){auto *s=client;client=nullptr;s->disconnect(this);s->abort();s->deleteLater();}
+        if(listener.isListening()){token=randomToken();pairToken->setText(QString::fromLatin1(token));updateStatus("Listening; new pairing token");}
+    }
+    void stopAll(){
+        listener.close();disconnectClient();token.clear();pairToken->clear();
+        startButton->setEnabled(true);stopButton->setEnabled(false);
+        for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(true);
+        updateStatus("Stopped");
+    }
+    bool startMedia(){
+        auto f=pcmFormat();
+        if(modes&1){
+            if(outputs->currentIndex()<0)return false;
+            auto d=outputDevices.at(outputs->currentIndex());if(!d.isFormatSupported(f))return false;
+            sink=std::make_unique<QAudioSink>(d,f);sink->setBufferSize(9600);sinkIo=sink->start();if(!sinkIo)return false;
+            pump.start(10);
+        }
+        if(modes&4){
+            if(!allowSpeaker->isChecked()||inputs->currentIndex()<0)return false;
+            auto d=inputDevices.at(inputs->currentIndex());if(!d.isFormatSupported(f))return false;
+            source=std::make_unique<QAudioSource>(d,f);source->setBufferSize(4800);
+            auto *io=source->start();if(!io)return false;
+            connect(io,&QIODevice::readyRead,this,[this,io]{
+                capturePending+=io->readAll();
+                if(capturePending.size()>AudioLimit*2)capturePending.clear();
+                while(capturePending.size()>=1920){
+                    send(4,capturePending.left(1920));capturePending.remove(0,1920);
+                }
+            });
+        }
+#ifdef Q_OS_LINUX
+        if((modes&2)&&!videoNode->text().isEmpty()&&!virtualCamera.openDevice(videoNode->text()))return false;
+#endif
+        return true;
+    }
+    void handle(quint8 type,const QByteArray &data){
+        if(!authenticated){
+            if(type!=1||data.size()!=token.size()+1||!equalToken(data.mid(1),token)){disconnectClient();return;}
+            modes=uchar(data[0]);
+            if(!modes||(modes&~7)||!startMedia()){send(7,"Requested device or format unavailable");disconnectClient();return;}
+            authenticated=true;send(5);updateStatus("Streaming");return;
+        }
+        if(type==6 && data.isEmpty()) return;
+        if(type==2 && (modes&1) && data.size()>0 && data.size()<=AudioLimit && data.size()%2==0){
+            if(audioPending.size()+data.size()>AudioLimit) audioPending.clear();
+            audioPending+=data;return;
+        }
+        if(type==3 && (modes&2) && !data.isEmpty()){
+            QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);
+            QImageReader reader(&buffer,"jpeg");
+            const QSize s=reader.size();
+            if(!s.isValid()||s.width()>1920||s.height()>1080){disconnectClient();return;}
+            QImage image=reader.read();if(image.isNull()){disconnectClient();return;}
+            if(isVisible())preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+#ifdef Q_OS_LINUX
+            if(!videoNode->text().isEmpty()&&!virtualCamera.push(image)){disconnectClient();return;}
+#endif
+            return;
+        }
+        disconnectClient();
+    }
+    void receive(){
+        auto *s=client;if(!s)return;
+        rx+=s->readAll();
+        if(rx.size()>2*Limit+10){disconnectClient();return;}
+        while(client==s && rx.size()>=5){
+            quint8 type=uchar(rx[0]);
+            auto n=qFromBigEndian<quint32>(reinterpret_cast<const uchar*>(rx.constData()+1));
+            if(n>Limit){disconnectClient();return;}
+            if(rx.size()<qsizetype(n)+5)break;
+            auto data=rx.mid(5,n);rx.remove(0,n+5);lastRx.restart();handle(type,data);
+        }
+    }
+    void accept(qintptr fd){
+        auto *s=new QSslSocket(this);
+        if(!s->setSocketDescriptor(fd)){s->deleteLater();return;}
+        if(client){s->abort();s->deleteLater();return;}
+        client=s;s->setReadBufferSize(2*Limit+10);
+        s->setLocalCertificate(cert);s->setPrivateKey(key);
+        s->setProtocol(QSsl::TlsV1_2OrLater);s->setPeerVerifyMode(QSslSocket::VerifyNone);
+        connect(s,&QSslSocket::readyRead,this,[this,s]{if(client==s)receive();});
+        connect(s,&QSslSocket::disconnected,this,[this,s]{if(client==s)disconnectClient();});
+        connect(s,&QSslSocket::errorOccurred,this,[this,s](auto){if(client==s)disconnectClient();});
+        lastRx.start();heartbeat.start(3000);
+        s->startServerEncryption();updateStatus("Authenticating device");
+    }
+    void begin(){
+        if(!QSslSocket::supportsSsl()){updateStatus("TLS backend unavailable");return;}
+        QFile cf(certificate->text()),kf(privateKey->text());
+        if(!cf.open(QIODevice::ReadOnly)||!kf.open(QIODevice::ReadOnly)){updateStatus("Select certificate and key");return;}
+        cert=QSslCertificate(&cf,QSsl::Pem);key=QSslKey(&kf,QSsl::Rsa,QSsl::Pem);
+        if(cert.isNull()||key.isNull()||cert.expiryDate()<QDateTime::currentDateTimeUtc()||cert.effectiveDate()>QDateTime::currentDateTimeUtc()){updateStatus("Invalid or expired certificate / RSA key");return;}
+        if(!listener.listen(QHostAddress::AnyIPv4,Port)){updateStatus(listener.errorString());return;}
+        pin->setText(QString::fromLatin1(cert.digest(QCryptographicHash::Sha256).toHex()));
+        token=randomToken();pairToken->setText(QString::fromLatin1(token));
+        startButton->setEnabled(false);stopButton->setEnabled(true);
+        for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
+        updateStatus("Listening on TCP 8443");
+    }
+protected:
+    void closeEvent(QCloseEvent *event) override {
+        if(!quitting&&tray.isVisible()){hide();event->ignore();}
+        else {stopAll();event->accept();}
+    }
+public:
+    Window(){
+        setWindowTitle("CamRelay");resize(720,740);
+        auto *layout=new QVBoxLayout(this);
+        auto *title=new QLabel("<h1>CamRelay</h1><p>Native local media relay</p>");layout->addWidget(title);
+        auto *form=new QFormLayout;
+        certificate->setText("cert.pem");privateKey->setText("key.pem");pin->setReadOnly(true);pairToken->setReadOnly(true);
+        pairToken->setEchoMode(QLineEdit::Password);auto *reveal=new QCheckBox("Show pairing token");
+        connect(reveal,&QCheckBox::toggled,this,[this](bool checked){pairToken->setEchoMode(checked?QLineEdit::Normal:QLineEdit::Password);});
+        outputDevices=QMediaDevices::audioOutputs();inputDevices=QMediaDevices::audioInputs();
+        for(auto d:outputDevices)outputs->addItem(d.description());
+        for(auto d:inputDevices)inputs->addItem(d.description());
+        outputs->setCurrentIndex(outputDevices.indexOf(QMediaDevices::defaultAudioOutput()));
+        inputs->setCurrentIndex(inputDevices.indexOf(QMediaDevices::defaultAudioInput()));
+        QStringList addresses;for(auto a:QNetworkInterface::allAddresses())if(a.protocol()==QAbstractSocket::IPv4Protocol&&!a.isLoopback())addresses<<a.toString();
+        form->addRow("PC IPv4 addresses",new QLabel(addresses.join(", ")));
+        form->addRow("TLS certificate",certificate);form->addRow("RSA private key",privateKey);
+        form->addRow("SHA-256 certificate pin",pin);form->addRow("Pairing token",pairToken);form->addRow(reveal);
+        form->addRow("Phone mic output",outputs);form->addRow("PC audio input",inputs);form->addRow(allowSpeaker);
+#ifdef Q_OS_LINUX
+        videoNode->setPlaceholderText("/dev/video10 (optional)");form->addRow("v4l2loopback device",videoNode);
+#endif
+        layout->addLayout(form);layout->addWidget(startButton);layout->addWidget(stopButton);layout->addWidget(status);
+        preview->setMinimumSize(320,200);preview->setAlignment(Qt::AlignCenter);layout->addWidget(preview,1);
+        stopButton->setEnabled(false);
+        listener.accept=[this](qintptr fd){accept(fd);};
+        connect(startButton,&QPushButton::clicked,this,[this]{begin();});
+        connect(stopButton,&QPushButton::clicked,this,[this]{stopAll();});
+        connect(&heartbeat,&QTimer::timeout,this,[this]{if(!client)return;if(lastRx.elapsed()>15000||(!authenticated&&lastRx.elapsed()>10000)){disconnectClient();return;}if(authenticated)send(6);});
+        connect(&pump,&QTimer::timeout,this,[this]{
+            if(!sinkIo||audioPending.isEmpty())return;
+            auto n=qMin<qsizetype>(audioPending.size(),sink->bytesFree());n-=n%2;
+            if(n>0){auto written=sinkIo->write(audioPending.constData(),n);if(written>0)audioPending.remove(0,written);}
+        });
+        tray.setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
+        auto *showAction=trayMenu.addAction("Open CamRelay");
+        auto *stopAction=trayMenu.addAction("Stop streaming");
+        auto *quitAction=trayMenu.addAction("Quit");
+        connect(showAction,&QAction::triggered,this,[this]{showNormal();raise();activateWindow();});
+        connect(stopAction,&QAction::triggered,this,[this]{stopAll();});
+        connect(quitAction,&QAction::triggered,this,[this]{quitting=true;stopAll();QApplication::quit();});
+        tray.setContextMenu(&trayMenu);
+        if(QSystemTrayIcon::isSystemTrayAvailable()){
+            tray.show();
+            connect(&tray,&QSystemTrayIcon::activated,this,[this](auto reason){if(reason==QSystemTrayIcon::Trigger){showNormal();raise();activateWindow();}});
+        }else{auto *hint=new QLabel("No tray available. Minimize to keep running; closing stops streaming.");layout->addWidget(hint);}
+    }
+    ~Window() override {stopAll();}
+};
+int main(int argc,char **argv){QApplication app(argc,argv);app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}

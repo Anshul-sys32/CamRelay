@@ -1,4 +1,4 @@
-name: Validate prototype
+name: Native builds
 on:
   push:
   pull_request:
@@ -6,19 +6,37 @@ on:
 permissions:
   contents: read
 jobs:
-  validate:
+  desktop:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0
+      - uses: jurplel/install-qt-action@v4
         with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
+          version: '6.8.3'
+          modules: 'qtmultimedia'
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --config Release --parallel 2
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
         with:
-          node-version: "22"
-      - run: python -m unittest discover -s tests -v
-      - run: python -m compileall -q server.py tests
-      - run: node --check web/app.js
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: gradle -p android :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CamRelay-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk

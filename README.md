@@ -1,30 +1,40 @@
 # CamRelay
 
-Use your Android phone as a camera, microphone or speaker for your computer. CamRelay is a local-first media relay targeting Android, Windows and Linux.
+Native Android and desktop media relay. No browser, WebView, local web server or JavaScript runtime.
 
-**Status: experimental browser transport prototype (not a native virtual-device product yet).** No binaries or system drivers are shipped. See [progress](PROGRESS.md) and [architecture](docs/ARCHITECTURE.md).
+**Experimental native MVP source; builds and hardware streaming are not yet verified.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
 
-## Try the prototype
+## Build
 
-Requires Python 3.10+, OpenSSL, and recent Chromium-based browsers on both devices. Connect them to a trusted LAN or USB-tethered IP network. No external server or third-party Python package is required.
-
-1. Find the computer's LAN IPv4 address (e.g. 192.168.1.20). From the repository directory, substitute it in the following command. Use a certificate trusted by both devices; the example creates a short-lived self-signed certificate for local development, which must be explicitly trusted on both devices.
+Desktop: install Qt 6.5+ (Widgets, Network, Multimedia), a working Qt TLS backend, CMake 3.21+ and a C++17 compiler. Use a Qt-configured shell:
 
 ```sh
-openssl req -x509 -newkey rsa:2048 -nodes -days 7 -keyout key.pem -out cert.pem -subj "/CN=CamRelay local development" -addext "subjectAltName=IP:192.168.1.20"
-python server.py --advertise 192.168.1.20 --cert cert.pem --key key.pem
+cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
+cmake --build build --config Release
 ```
 
-2. Open the two distinct private URLs printed by the server on the computer and phone respectively. Keep them private. Allow the listening port (8443) only on your trusted network if prompted by your firewall. Browser media capture requires a genuinely trusted secure context; simply bypassing a certificate warning may not work.
-3. On the computer, click **Prepare receiver** first. Optionally enable speaker mode and share a source containing audio (browser/OS support varies). On the phone select microphone, camera and/or speaker and press **Connect**.
-4. Remote media plays in the browser. Use the Play audio button if autoplay is blocked. Restart the server to create a fresh pairing session after disconnecting.
+Run build/camrelay on Linux or build/Release/camrelay.exe on multi-config Windows builds (Qt DLLs and TLS backend must be available; deployment installer is pending).
 
-Microphone and camera are NOT exposed as system-wide devices yet. Speaker mode uses browser display-media audio, not native WASAPI/PipeWire loopback. USB tethering is an IP transport, not direct USB accessory support. There is no STUN/TURN server, cloud account or recording feature.
+Android: open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. Run the app on a physical Android 10+ device or build via `gradle -p android :app:assembleDebug`. A Gradle wrapper is not included yet.
 
-## Development
+## Pair
 
+Generate a development RSA TLS certificate on the PC:
 ```sh
-python -m unittest discover -s tests -v
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=CamRelay"
 ```
+Keep the key private. Restrict file access. Desktop: select certificate/key and audio devices; start listening. Phone: enter the displayed LAN IP, SHA-256 certificate pin and random pairing token. Verify the pin on the PC itself, grant requested permissions and tap Connect while the Activity is visible. Allow TCP 8443 only on a trusted LAN or USB tethering network. Do not expose the server to the Internet.
 
-Never publish certificate private keys or pairing URLs. Stop the development server when finished. This prototype is intended for a trusted private LAN, not Internet exposure.
+## Background operation
+
+Android streaming lives in a foreground service, not the Activity. A persistent notification opens the app or stops capture; the service holds a partial wake lock while streaming. It is not restarted silently after process death or boot. Android permission policy, thermal management and OEM battery restrictions may still interrupt capture. Desktop closing hides to the tray where available; minimize if a tray is unavailable. Tray Stop and Quit release the session. No autostart is enabled.
+
+## System devices
+
+* Phone mic -> selected desktop audio output. Windows: select an installed VB-CABLE CABLE Input; other applications select CABLE Output as microphone. Linux: create a virtual sink using PipeWire/PulseAudio compatibility and select its monitor as microphone in the target app. External virtual devices are not installed by CamRelay.
+* Phone camera -> desktop preview and experimental Linux v4l2loopback YUYV output. Create a loopback device separately, e.g. `sudo modprobe v4l2loopback video_nr=10 card_label=CamRelay exclusive_caps=1`, ensure access, then enter /dev/video10 before listening. Windows virtual camera is not implemented.
+* PC audio -> phone: explicitly enable sharing and select an audio capture device (e.g. a PipeWire sink monitor or an available Windows loopback/stereo-mix source). Native WASAPI loopback and automatic device routing are pending. No hidden capture.
+
+All audio devices must support 48 kHz mono signed 16-bit PCM. Current camera uses JPEG frames capped at 10 fps (actual rate depends on device); camera orientation, H.264/Opus, WebRTC, congestion control, discovery and reconnect remain planned. TLS TCP is a temporary native integration transport, not a final latency solution.
+
+See [architecture](docs/ARCHITECTURE.md), [progress](PROGRESS.md) and [protocol](docs/PROTOCOL.md).
