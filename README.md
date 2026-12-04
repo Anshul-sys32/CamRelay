@@ -50,3 +50,7 @@ With the PC listening, click Show pairing QR, select the LAN IP and scan from Ca
 ## Build artifacts
 
 The Native builds workflow uploads an Android debug APK, a Windows portable directory with Qt runtime deployment, and a Linux x86-64 tarball (requires compatible Qt 6 libraries/plugins and system dependencies). Download from a successful GitHub Actions run. The Windows package is not a signed installer, and OpenSSL command-line availability, TLS backends and virtual-device setup still depend on the target machine. No AppImage is claimed yet. Runtime validation on clean machines remains pending.
+
+## Change modes during a session
+
+While connected, change microphone/camera/speaker checkboxes (or front/rear camera) and tap Apply modes to active connection. Grant any newly required permission and tap Apply again. The phone requests the new mask at the next heartbeat, stops old capture, and the PC reconfigures media and acknowledges on the same encrypted connection. A brief media gap is expected; all-off uses Stop streaming. If PC audio sharing is disabled or a requested device/format cannot be opened, the transition fails and the session stops. Desktop routing settings remain fixed while listening; select them before connecting. Use matching current app versions. Hardware transition tests pending.

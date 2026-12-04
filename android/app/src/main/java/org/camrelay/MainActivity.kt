@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var savedButton: Button
     private lateinit var forgetButton: Button
     private var lastActive: Boolean? = null
+    private var lastSwitching=false
+    private lateinit var applyModes:Button
     private fun refreshPairingButtons() {
         val available=!RelayService.active && PairingStore.load(this)!=null
         savedButton.isEnabled=available
@@ -41,9 +43,20 @@ class MainActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() {
             status.text = RelayService.status
-            start.isEnabled = !RelayService.active
-            scanQr.isEnabled = !RelayService.active
-            if(lastActive!=RelayService.active){lastActive=RelayService.active;refreshPairingButtons()}
+            val active=RelayService.active
+            start.isEnabled = !active
+            scanQr.isEnabled = !active
+            host.isEnabled=!active;pin.isEnabled=!active;token.isEnabled=!active;remember.isEnabled=!active
+            val changing=RelayService.switching
+            if((lastActive!=active&&active)||(lastSwitching&&!changing&&active)){
+                val mask=RelayService.modeMask
+                mic.isChecked=mask and 1 != 0;cam.isChecked=mask and 2 != 0;speaker.isChecked=mask and 4 != 0
+                front.isChecked=RelayService.frontCamera
+            }
+            for(control in listOf(mic,cam,speaker,front))control.isEnabled=!active||(RelayService.connected&&!changing)
+            applyModes.isEnabled=active&&RelayService.connected&&!changing
+            if(lastActive!=active){lastActive=active;refreshPairingButtons()}
+            lastSwitching=changing
             handler.postDelayed(this, 500)
         }
     }
@@ -95,9 +108,24 @@ class MainActivity : Activity() {
         speaker = option("PC audio to phone")
         front = option("Use front camera")
         start = Button(this).apply { text = "Connect"; setOnClickListener { requestStart() }; body.addView(this) }
+        applyModes=Button(this).apply { text="Apply modes to active connection";isEnabled=false;setOnClickListener{requestModeChange()};body.addView(this) }
         body.addView(Button(this).apply { text = "Stop streaming"; setOnClickListener { stopService(Intent(this@MainActivity, RelayService::class.java)) } })
         status = TextView(this).apply { textSize = 16f; body.addView(this) }
         body.addView(TextView(this).apply { text = "Streaming remains active when you leave this screen. Use the persistent notification to stop. Verify the certificate pin directly on your computer." })
+    }
+    private fun requestModeChange(){
+        if(!RelayService.connected||RelayService.switching)return
+        val mask=(if(mic.isChecked)1 else 0) or (if(cam.isChecked)2 else 0) or (if(speaker.isChecked)4 else 0)
+        if(mask==0){Toast.makeText(this,"Select a mode or use Stop streaming",Toast.LENGTH_SHORT).show();return}
+        val needed=mutableListOf<String>()
+        if(mask and 1 != 0)needed.add(Manifest.permission.RECORD_AUDIO)
+        if(mask and 2 != 0)needed.add(Manifest.permission.CAMERA)
+        val missing=needed.filter{checkSelfPermission(it)!=PackageManager.PERMISSION_GRANTED}
+        if(missing.isNotEmpty()){requestPermissions(missing.toTypedArray(),2);return}
+        try{
+            startService(Intent(this,RelayService::class.java).setAction("changeModes")
+                .putExtra("modes",mask).putExtra("front",front.isChecked))
+        }catch(e:Exception){Toast.makeText(this,"Unable to change modes: "+e.message,Toast.LENGTH_LONG).show()}
     }
     private fun requestStart() {
         if (RelayService.active) return
@@ -148,6 +176,9 @@ class MainActivity : Activity() {
     }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2 && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            Toast.makeText(this,"Permissions granted. Tap Apply modes.",Toast.LENGTH_SHORT).show()
+        }
         if (requestCode == 1 && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
             Toast.makeText(this,"Permissions granted. Tap Connect to start.",Toast.LENGTH_SHORT).show()
         }
@@ -168,6 +199,7 @@ class MainActivity : Activity() {
                         text = device.name + " (" + device.host + ")" + if (device.busy) " · busy" else ""
                         isEnabled = !device.busy
                         setOnClickListener {
+                            if(RelayService.active)return@setOnClickListener
                             if (host.text.toString() != device.host) { pin.text.clear(); token.text.clear() }
                             host.setText(device.host)
                             Toast.makeText(this@MainActivity,"Verify the pin and enter the pairing token shown on PC.",Toast.LENGTH_LONG).show()

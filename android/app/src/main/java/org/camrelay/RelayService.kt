@@ -19,12 +19,24 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.*
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class RelayService : Service() {
     companion object {
         @Volatile var active = false
             private set
         @Volatile var status = "Stopped"
+            private set
+        @Volatile var connected = false
+            private set
+        @Volatile var switching = false
+            private set
+        @Volatile var modeMask = 0
+            private set
+        @Volatile var frontCamera = false
             private set
         private const val MAX = 1024 * 1024
         private const val AUDIO = 9600
@@ -35,10 +47,11 @@ class RelayService : Service() {
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var player: AudioTrack? = null
     private var wake: PowerManager.WakeLock? = null
-    private var cameraThread: HandlerThread? = null
-    private var camera: CameraDevice? = null
-    private var cameraSession: CameraCaptureSession? = null
-    private var reader: ImageReader? = null
+    private var cameraRun: CameraRun? = null
+    private val generation = AtomicInteger(0)
+    private data class ModeChange(val mask:Int,val front:Boolean)
+    private val pending = AtomicReference<ModeChange?>(null)
+    private var foregroundMask=0
     private val writeLock = Any()
     private val mediaLock = Any()
     private class PairingFailure(message:String):IOException(message)
@@ -60,8 +73,35 @@ class RelayService : Service() {
         status = text
         main.post { if (running.get()) getSystemService(NotificationManager::class.java).notify(1,notification(text)) }
     }
+    private fun hasPermissions(mask:Int):Boolean =
+        (mask and 1 == 0 || checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED) &&
+        (mask and 2 == 0 || checkSelfPermission(Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED)
+    private fun foregroundTypes(mask:Int):Int {
+        var types=0
+        if(mask and 1 != 0)types=types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        if(mask and 2 != 0)types=types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if(mask and 4 != 0)types=types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        return types
+    }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+        if(intent?.action=="changeModes"){
+            val mask=intent.getIntExtra("modes",0)
+            val facing=intent.getBooleanExtra("front",false)
+            if(!running.get()||!connected||switching||mask !in 1..7||!hasPermissions(mask))return START_NOT_STICKY
+            if(mask==modeMask&&(mask and 2==0||facing==frontCamera))return START_NOT_STICKY
+            // This action originates in the visible Activity. Promote any newly needed type
+            // before touching hardware; leave the union declared until the session stops.
+            try{
+                val union=foregroundMask or mask
+                startForeground(1,notification("Applying streaming modes…"),foregroundTypes(union))
+                foregroundMask=union
+            }catch(e:Exception){update("Could not enable requested mode: "+e.message);return START_NOT_STICKY}
+            switching=true
+            pending.set(ModeChange(mask,facing))
+            update("Applying streaming modes…")
+            return START_NOT_STICKY
+        }
         if (running.get()) return START_NOT_STICKY
         val modes = intent?.getIntExtra("modes",0) ?: 0
         val host = intent?.getStringExtra("host") ?: ""
@@ -75,13 +115,10 @@ class RelayService : Service() {
             (modes and 2 != 0 && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)) {
             stopSelf(); return START_NOT_STICKY
         }
-        var types = 0
-        if (modes and 1 != 0) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        if (modes and 2 != 0) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        if (modes and 4 != 0) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-        try { startForeground(1,notification("Connecting…"),types) }
+        foregroundMask=modes
+        try { startForeground(1,notification("Connecting…"),foregroundTypes(modes)) }
         catch (e: Exception) { status = "Foreground service failed: ${e.message}"; stopSelf(); return START_NOT_STICKY }
-        running.set(true);active=true;update("Connecting…")
+        running.set(true);active=true;connected=false;switching=false;modeMask=modes;frontCamera=front;update("Connecting…")
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"CamRelay:stream").apply { setReferenceCounted(false); acquire() }
         Thread({ session(host,pin,token,modes,front,resume,remember) },"CamRelay-session").start()
         return START_NOT_STICKY
@@ -99,9 +136,9 @@ class RelayService : Service() {
         }
         return SSLContext.getInstance("TLS").apply { init(null,arrayOf<TrustManager>(trust),SecureRandom()) }
     }
-    private fun send(type: Int, data: ByteArray = byteArrayOf()) {
+    private fun send(type: Int, data: ByteArray = byteArrayOf(), epoch:Int?=null) {
         synchronized(writeLock) {
-            if (!running.get()) return
+            if (!running.get() || (epoch!=null&&epoch!=generation.get())) return
             val out = output ?: return
             try { write(out,type,data) }
             catch (_:IOException) {
@@ -130,13 +167,17 @@ class RelayService : Service() {
         var credential=token
         var remembered=resume
         var mediaStarted=false
+        var everConnected=false
+        var selectedModes=modes
+        var selectedFront=front
         var retryUntil=0L
         var backoff=1000L
         try {
             while(running.get()){
                 var connection:Socket?=null
                 try{
-                    update(if(mediaStarted)"Reconnecting…" else "Connecting…")
+                    connected=false
+                    update(if(everConnected)"Reconnecting…" else "Connecting…")
                     val raw=Socket();connection=raw;socket=raw
                     if(!running.get())return
                     raw.connect(InetSocketAddress(host,8443),5000)
@@ -148,7 +189,7 @@ class RelayService : Service() {
                     val input=DataInputStream(BufferedInputStream(tls.inputStream))
                     val out=DataOutputStream(BufferedOutputStream(tls.outputStream))
                     val auth=if(remembered)9 else if(remember)8 else 1
-                    write(out,auth,byteArrayOf(modes.toByte())+credential.toByteArray(Charsets.US_ASCII))
+                    write(out,auth,byteArrayOf(selectedModes.toByte())+credential.toByteArray(Charsets.US_ASCII))
                     val (ack,data)=read(input)
                     if(ack!=5)throw PairingFailure("Pairing rejected or PC media unavailable")
                     if(auth==8){
@@ -161,25 +202,37 @@ class RelayService : Service() {
                     if(!running.get())return
                     synchronized(writeLock){if(!running.get())return;output=out}
                     if(!mediaStarted){
-                        synchronized(mediaLock){
-                            if(!running.get())return
-                            try {
-                                if(modes and 4 != 0)startPlayer()
-                                if(modes and 1 != 0)startMic()
-                                if(modes and 2 != 0)startCamera(front)
-                            }catch(e:Exception){throw PairingFailure("Media startup failed: "+e.message)}
-                        }
+                        startMedia(selectedModes,selectedFront)
                         mediaStarted=true
                     }
-                    retryUntil=0;backoff=1000
-                    update("Streaming: "+listOfNotNull("mic".takeIf{modes and 1 != 0},"camera".takeIf{modes and 2 != 0},"speaker".takeIf{modes and 4 != 0}).joinToString(", "))
+                    retryUntil=0;backoff=1000;everConnected=true
+                    publishModes(selectedModes,selectedFront)
+                    var awaiting=false
                     while(running.get()){
                         val (type,bytes)=read(input)
                         when{
-                            type==6&&bytes.isEmpty()->send(6)
+                            type==6&&bytes.isEmpty()->{
+                                send(6)
+                                if(!awaiting){
+                                    val change=pending.getAndSet(null)
+                                    if(change!=null){
+                                        // Invalidates all previous camera/mic producers before the control frame.
+                                        releaseMedia(true);mediaStarted=false
+                                        selectedModes=change.mask;selectedFront=change.front
+                                        awaiting=true
+                                        send(11,byteArrayOf(selectedModes.toByte()))
+                                    }
+                                }
+                            }
                             type==10&&bytes.isEmpty()->throw RemoteStop()
-                            type==4&&modes and 4 != 0&&bytes.size in 2..AUDIO&&bytes.size%2==0->{
-                                player?.write(bytes,0,bytes.size,AudioTrack.WRITE_NON_BLOCKING)
+                            type==12&&awaiting&&bytes.size==1&&bytes[0].toInt()==selectedModes->{
+                                startMedia(selectedModes,selectedFront);mediaStarted=true;awaiting=false
+                                publishModes(selectedModes,selectedFront)
+                            }
+                            type==13&&awaiting->throw PairingFailure("PC rejected mode change: "+String(bytes.take(256).toByteArray(),Charsets.UTF_8))
+                            type==4&&bytes.size in 2..AUDIO&&bytes.size%2==0->{
+                                // Ignore in-flight old audio while the desktop reconfigures.
+                                if(!awaiting&&selectedModes and 4 != 0)player?.write(bytes,0,bytes.size,AudioTrack.WRITE_NON_BLOCKING)
                             }
                             else->throw PairingFailure("Unexpected PC frame")
                         }
@@ -187,7 +240,8 @@ class RelayService : Service() {
                 }catch(e:Exception){
                     if(!running.get())return
                     if(e is RemoteStop||e is PairingFailure||e is SSLHandshakeException||e !is IOException||
-                        !mediaStarted||!remembered||!remember)throw e
+                        !everConnected||!remembered||!remember)throw e
+                    connected=false;switching=false;pending.set(null)
                     val now=SystemClock.elapsedRealtime()
                     if(retryUntil==0L)retryUntil=now+90000
                     if(now>=retryUntil)throw IOException("Reconnect window expired")
@@ -203,8 +257,42 @@ class RelayService : Service() {
             }
         }catch(e:Exception){fail(e)}
     }
+    private fun publishModes(mask:Int,front:Boolean){
+        modeMask=mask;frontCamera=front;switching=false;connected=true
+        update("Streaming: "+listOfNotNull("mic".takeIf{mask and 1 != 0},"camera".takeIf{mask and 2 != 0},"speaker".takeIf{mask and 4 != 0}).joinToString(", "))
+    }
+    private fun startMedia(mask:Int,front:Boolean){
+        synchronized(mediaLock){
+            if(!running.get())return
+            val epoch=generation.incrementAndGet()
+            try{
+                if(mask and 4 != 0)startPlayer()
+                if(mask and 1 != 0)startMic(epoch)
+                if(mask and 2 != 0)startCamera(front,epoch)
+            }catch(e:Exception){throw PairingFailure("Media startup failed: "+e.message)}
+        }
+    }
+    private fun captureFailure(epoch:Int,e:Exception){
+        if(generation.get()==epoch&&running.get())fail(e)
+    }
+    private fun releaseMedia(waitForCamera:Boolean){
+        val oldCamera:CameraRun?
+        synchronized(mediaLock){
+            generation.incrementAndGet()
+            val record=recorder;recorder=null
+            try{record?.stop()}catch(_:Exception){}
+            try{record?.release()}catch(_:Exception){}
+            val track=player;player=null
+            try{track?.stop()}catch(_:Exception){}
+            try{track?.release()}catch(_:Exception){}
+            oldCamera=cameraRun;cameraRun=null
+            oldCamera?.stop()
+        }
+        if(waitForCamera&&oldCamera!=null&&!oldCamera.awaitClosed())
+            throw PairingFailure("Camera did not release in time; reconnect to retry")
+    }
     @SuppressLint("MissingPermission")
-    private fun startMic() {
+    private fun startMic(epoch:Int) {
         val min=AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
         if(min<=0)throw IOException("Unsupported mic format")
         val record=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,48000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,maxOf(min,3840))
@@ -214,12 +302,12 @@ class RelayService : Service() {
         Thread({
             val samples=ByteArray(1920)
             try {
-                while(running.get()){
+                while(running.get()&&generation.get()==epoch){
                     val n=record.read(samples,0,samples.size)
                     if(n<0)throw IOException("Microphone read failed: $n")
-                    if(n>0)send(2,samples.copyOf(n-n%2))
+                    if(n>=2)send(2,samples.copyOf(n-n%2),epoch)
                 }
-            }catch(e:Exception){fail(e)}
+            }catch(e:Exception){captureFailure(epoch,e)}
         },"CamRelay-mic").start()
     }
     private fun startPlayer() {
@@ -233,69 +321,110 @@ class RelayService : Service() {
         track.play()
     }
     @SuppressLint("MissingPermission")
-    private fun startCamera(front: Boolean) {
+    private fun startCamera(front:Boolean,epoch:Int){
         val manager=getSystemService(CameraManager::class.java)
         val facing=if(front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         val id=manager.cameraIdList.firstOrNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==facing }
-            ?: throw IOException("Requested camera unavailable")
+            ?:throw IOException("Requested camera unavailable")
         val sizes=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.JPEG)
-            ?: throw IOException("JPEG capture unavailable")
-        val size=sizes.filter{it.width<=1280&&it.height<=720}.minByOrNull { kotlin.math.abs(it.width*it.height-640*480) } ?: throw IOException("No suitable JPEG size")
-        val thread=HandlerThread("CamRelay-camera").apply{start()};cameraThread=thread
-        val handler=Handler(thread.looper)
-        val images=ImageReader.newInstance(size.width,size.height,ImageFormat.JPEG,2);reader=images
-        var last=0L
-        images.setOnImageAvailableListener({ source ->
-            try {
-                source.acquireLatestImage()?.use { image ->
-                    val now=SystemClock.elapsedRealtime()
-                    if(running.get()&&now-last>=100){
-                        last=now;val buf=image.planes[0].buffer
-                        if(buf.remaining()<=MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);send(3,bytes)}
-                    }
-                }
-            } catch(e:Exception){fail(e)}
-        },handler)
-        manager.openCamera(id,object:CameraDevice.StateCallback(){
-            override fun onOpened(device: CameraDevice){
-                if(!running.get()){device.close();return};camera=device
-                try {
-                    @Suppress("DEPRECATION")
-                    device.createCaptureSession(listOf(images.surface),object:CameraCaptureSession.StateCallback(){
-                        override fun onConfigured(session: CameraCaptureSession){
-                            if(!running.get()){session.close();return};cameraSession=session
-                            try{
-                                val request=device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(images.surface)}
-                                session.setRepeatingRequest(request.build(),null,handler)
-                            }catch(e:Exception){fail(e)}
-                        }
-                        override fun onConfigureFailed(session:CameraCaptureSession){session.close();fail(IOException("Camera configuration failed"))}
+            ?:throw IOException("JPEG capture unavailable")
+        val size=sizes.filter{it.width<=1280&&it.height<=720}.minByOrNull{kotlin.math.abs(it.width*it.height-640*480)}
+            ?:throw IOException("No suitable JPEG size")
+        val run=CameraRun(epoch,manager,id,size.width,size.height);cameraRun=run;run.start()
+    }
+    // A camera generation owns its own handler, reader and device. A late callback
+    // can never install a camera into a newer generation.
+    private inner class CameraRun(val epoch:Int,val manager:CameraManager,val id:String,val width:Int,val height:Int){
+        private val thread=HandlerThread("CamRelay-camera").apply{start()}
+        private val handler=Handler(thread.looper)
+        private val closed=CountDownLatch(1)
+        private var opening=false
+        private var stopping=false
+        private var device:CameraDevice?=null
+        private var session:CameraCaptureSession?=null
+        private var images:ImageReader?=null
+        private fun valid()=running.get()&&generation.get()==epoch&&!stopping
+        private fun finished(){closed.countDown();thread.quitSafely()}
+        private fun closeOnThread(){
+            if(stopping)return
+            stopping=true
+            try{session?.close()}catch(_:Exception){}
+            session=null
+            try{images?.close()}catch(_:Exception){}
+            images=null
+            val current=device
+            if(current!=null){try{current.close()}catch(_:Exception){finished()}}
+            else if(!opening)finished()
+            // If open is pending, its callback closes the device and finishes.
+        }
+        fun stop(){handler.post{closeOnThread()}}
+        fun awaitClosed()=closed.await(3000,TimeUnit.MILLISECONDS)
+        @SuppressLint("MissingPermission")
+        fun start(){
+            handler.post{
+                if(!valid()){closeOnThread();return@post}
+                try{
+                    val reader=ImageReader.newInstance(width,height,ImageFormat.JPEG,2)
+                    images=reader
+                    var last=0L
+                    reader.setOnImageAvailableListener({source->
+                        try{
+                            source.acquireLatestImage()?.use{image->
+                                val now=SystemClock.elapsedRealtime()
+                                if(valid()&&now-last>=100){
+                                    last=now;val buf=image.planes[0].buffer
+                                    if(buf.remaining() in 1..MAX){val bytes=ByteArray(buf.remaining());buf.get(bytes);send(3,bytes,epoch)}
+                                }
+                            }
+                        }catch(e:Exception){captureFailure(epoch,e)}
                     },handler)
-                }catch(e:Exception){fail(e)}
+                    opening=true
+                    manager.openCamera(id,object:CameraDevice.StateCallback(){
+                        override fun onOpened(opened:CameraDevice){
+                            opening=false;device=opened
+                            if(!valid()){
+                                if(!stopping)closeOnThread() else opened.close()
+                                return
+                            }
+                            try{
+                                @Suppress("DEPRECATION")
+                                opened.createCaptureSession(listOf(reader.surface),object:CameraCaptureSession.StateCallback(){
+                                    override fun onConfigured(configured:CameraCaptureSession){
+                                        if(!valid()){configured.close();return}
+                                        session=configured
+                                        try{
+                                            val request=opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(reader.surface)}
+                                            configured.setRepeatingRequest(request.build(),null,handler)
+                                        }catch(e:Exception){captureFailure(epoch,e)}
+                                    }
+                                    override fun onConfigureFailed(configured:CameraCaptureSession){
+                                        configured.close();captureFailure(epoch,IOException("Camera configuration failed"))
+                                    }
+                                },handler)
+                            }catch(e:Exception){captureFailure(epoch,e)}
+                        }
+                        override fun onDisconnected(opened:CameraDevice){
+                            opening=false;device=opened;captureFailure(epoch,IOException("Camera disconnected"));opened.close()
+                        }
+                        override fun onError(opened:CameraDevice,error:Int){
+                            opening=false;device=opened;captureFailure(epoch,IOException("Camera error $error"));opened.close()
+                        }
+                        override fun onClosed(opened:CameraDevice){
+                            device=null
+                            if(stopping)finished()
+                        }
+                    },handler)
+                }catch(e:Exception){opening=false;captureFailure(epoch,e);closeOnThread()}
             }
-            override fun onDisconnected(device:CameraDevice){device.close();fail(IOException("Camera disconnected"))}
-            override fun onError(device:CameraDevice,error:Int){device.close();fail(IOException("Camera error $error"))}
-        },handler)
+        }
     }
     override fun onDestroy() {
         val wasRunning=running.getAndSet(false)
+        connected=false;switching=false;pending.set(null)
         try{socket?.close()}catch(_:Exception){}
-        synchronized(mediaLock){
-        try{recorder?.stop()}catch(_:Exception){}
-        try{recorder?.release()}catch(_:Exception){}
-        try{player?.stop()}catch(_:Exception){}
-        try{player?.release()}catch(_:Exception){}
-        cameraThread?.let { thread ->
-            Handler(thread.looper).post {
-                try{cameraSession?.close()}catch(_:Exception){}
-                try{camera?.close()}catch(_:Exception){}
-                try{reader?.close()}catch(_:Exception){}
-                thread.quitSafely()
-            }
-        }
-        }
+        releaseMedia(false)
         if(wake?.isHeld==true)wake?.release()
-        active=false
+        modeMask=0;active=false
         if(wasRunning)status="Stopped"
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

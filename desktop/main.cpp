@@ -252,6 +252,19 @@ class Window : public QWidget {
             send(5,credential);updateStatus("Streaming with "+client->peerAddress().toString());return;
         }
         if(type==6 && data.isEmpty()) return;
+        if(type==11 && data.size()==1){
+            const int requested=uchar(data[0]);
+            if(requested<1||requested>7){disconnectClient();return;}
+            stopMedia();modes=requested;
+            if(!startMedia()){
+                const auto reason=mediaError.isEmpty()?QString("Requested device or format unavailable"):mediaError;
+                // A failed mode transition is terminal, not a silent partial configuration.
+                client->write(frame(13,reason.toUtf8()));client->flush();
+                client->disconnectFromHost();updateStatus(reason);return;
+            }
+            client->write(frame(12,QByteArray(1,char(modes))));
+            updateStatus("Streaming with "+client->peerAddress().toString());return;
+        }
         if(type==2 && (modes&1) && data.size()>0 && data.size()<=AudioLimit && data.size()%2==0){
             if(audioPending.size()+data.size()>AudioLimit) audioPending.clear();
             audioPending+=data;return;

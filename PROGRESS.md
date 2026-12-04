@@ -8,7 +8,9 @@
 - [x] Linux v4l2loopback output source
 - [x] Native build configuration and protocol documentation
 - [x] Android/Windows/Linux compilation verified on b47eac2 (run 47380120072)
-- [ ] Verify latest WASAPI/identity/artifact workflow
+- [x] WASAPI/identity/artifact workflow passed on 036f80d (run 47382715202)
+- [x] In-session mode renegotiation source (phone Apply modes, desktop acknowledgement)
+- [ ] Verify mode-change builds and test all mode transitions on hardware
 - [ ] Physical device streaming, screen-off, tray and long-duration testing
 - [ ] Fix hardware lifecycle and latency issues discovered in tests
 - [x] Native Windows WASAPI default playback loopback source
@@ -31,3 +33,5 @@ Previous native commit 5e1bbd8: Windows and Linux build jobs passed; Android fai
 Discovery commit e39e5ad: Windows/Linux builds passed; Android failed before compilation because sdkmanager was not on PATH. Workflow now resolves the installed SDK directly and skips package installation when already present. New build results pending.
 
 Pairing and UI commit b47eac2: all three jobs succeeded in run 47380120072. New sprint adds WASAPI capture, persistent local certificate setup and desktop artifacts; hardware and clean-machine validation are pending. Next: Windows Media Foundation virtual camera (requires actual COM media source and registration), codec transport migration, live mode switching, signed installer/AppImage.
+
+Mode-change sprint: Android requests changes from the visible Activity, updates required foreground types, invalidates old capture generations, and renegotiates mode mask over the existing TLS socket. Desktop restarts selected media resources and acknowledges. This is not gapless; incompatible devices or camera release timeout stop the session. Physical tests pending.
