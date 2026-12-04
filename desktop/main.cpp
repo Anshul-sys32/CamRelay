@@ -116,7 +116,8 @@ class Window : public QWidget {
     QCheckBox *rememberPhone=new QCheckBox("Allow remembering one phone (replaces previous)");
     QLabel *trustStatus=new QLabel;
     int modes=0;
-    QElapsedTimer lastRx;
+    QElapsedTimer lastRx, authAge;
+    QTimer tokenTimer;
     QTimer heartbeat, pump;
     QSystemTrayIcon tray;
     QMenu trayMenu;
@@ -146,6 +147,7 @@ class Window : public QWidget {
 #endif
     void updateTrust(){trustStatus->setText(rememberedHash.isEmpty()?"No remembered phone":"One phone remembered");forget->setEnabled(!rememberedHash.isEmpty());}
     void closeQr(){if(qrDialog)qrDialog->close();}
+    void renewToken(){token=randomToken();pairToken->setText(QString::fromLatin1(token));}
     void updateStatus(const QString &s){status->setText(s);tray.setToolTip("CamRelay: "+s);}
     void send(quint8 type,const QByteArray &data={}){
         if(!client||!client->isEncrypted())return;
@@ -174,13 +176,13 @@ class Window : public QWidget {
         heartbeat.stop();stopMedia();authenticated=false;opusEnabled=false;modes=0;rx.clear();
         if(client){auto *s=client;client=nullptr;s->disconnect(this);s->abort();s->deleteLater();}
         if(listener.isListening()){
-            if(wasAuthenticated){closeQr();token=randomToken();pairToken->setText(QString::fromLatin1(token));}
+            if(wasAuthenticated){closeQr();renewToken();}
             showQr->setEnabled(true);
             updateStatus("Listening; ready for pairing or remembered phone");
         }
     }
     void stopAll(){
-        closeQr();showQr->setEnabled(false);
+        closeQr();showQr->setEnabled(false);tokenTimer.stop();
         if(authenticated&&client){send(10);client->flush();}
         discovery.stop();
         nearbyPhones->setText("Discovery inactive");
@@ -274,7 +276,7 @@ class Window : public QWidget {
                 if(settings.status()!=QSettings::NoError){settings.remove("pairing/phoneHash");rememberedHash.clear();updateTrust();disconnectClient();return;}
                 rememberedHash=hash;updateTrust();
             }
-            authenticated=true;closeQr();showQr->setEnabled(false);
+            authenticated=true;closeQr();renewToken();showQr->setEnabled(false);
             send(5,credential);updateStatus("Streaming with "+client->peerAddress().toString());return;
         }
         if(type==6 && data.isEmpty()) return;
@@ -343,7 +345,7 @@ class Window : public QWidget {
         connect(s,&QSslSocket::readyRead,this,[this,s]{if(client==s)receive();});
         connect(s,&QSslSocket::disconnected,this,[this,s]{if(client==s)disconnectClient();});
         connect(s,&QSslSocket::errorOccurred,this,[this,s](auto){if(client==s)disconnectClient();});
-        lastRx.start();heartbeat.start(3000);
+        lastRx.start();authAge.start();heartbeat.start(3000);
         s->startServerEncryption();updateStatus("Authenticating device");
     }
     void begin(){
@@ -354,7 +356,7 @@ class Window : public QWidget {
         if(cert.isNull()||key.isNull()||cert.expiryDate()<QDateTime::currentDateTimeUtc()||cert.effectiveDate()>QDateTime::currentDateTimeUtc()){updateStatus("Invalid or expired certificate / RSA key");return;}
         if(!listener.listen(QHostAddress::AnyIPv4,Port)){updateStatus(listener.errorString());return;}
         pin->setText(QString::fromLatin1(cert.digest(QCryptographicHash::Sha256).toHex()));
-        token=randomToken();pairToken->setText(QString::fromLatin1(token));
+        renewToken();tokenTimer.start(120000);
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
         showQr->setEnabled(true);generateIdentity->setEnabled(false);
@@ -376,7 +378,7 @@ public:
         auto *title=new QLabel("CamRelay");QFont heading=title->font();heading.setPointSize(24);heading.setBold(true);title->setFont(heading);
         auto *subtitle=new QLabel("Local media relay  •  Android to desktop");layout->addWidget(title);layout->addWidget(subtitle);
         auto *form=new QFormLayout;auto *routing=new QFormLayout;auto *security=new QFormLayout;
-        for(auto *panel:{form,routing,security}){panel->setRowWrapPolicy(QFormLayout::WrapLongRows);panel->setFieldGrowthPolicy(QFormLayout::AllNonFixedFields);panel->setSpacing(12);panel->setContentsMargins(16,16,16,16);}
+        for(auto *panel:{form,routing,security}){panel->setRowWrapPolicy(QFormLayout::WrapLongRows);panel->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);panel->setSpacing(12);panel->setContentsMargins(16,16,16,16);}
         const auto identity=localIdentity(false);
         certificate->setText(identity.ok()?identity.certificate:QString("cert.pem"));
         privateKey->setText(identity.ok()?identity.key:QString("key.pem"));
@@ -420,6 +422,7 @@ public:
             ips.removeDuplicates();if(ips.isEmpty()){QMessageBox::warning(this,"CamRelay","No LAN IPv4 address available.");return;}
             bool ok=false;const auto ip=QInputDialog::getItem(this,"Pair phone","Select the PC address on your phone network",ips,0,false,&ok);
             if(!ok||!listener.isListening()||client)return;
+            renewToken();tokenTimer.start(120000);
             try{qrDialog=showPairingQr(this,ip,pin->text(),QString::fromLatin1(token));}
             catch(const std::exception &){QMessageBox::warning(this,"CamRelay","Unable to generate QR code.");}
         });
@@ -464,7 +467,8 @@ public:
         listener.accept=[this](qintptr fd){accept(fd);};
         connect(startButton,&QPushButton::clicked,this,[this]{begin();});
         connect(stopButton,&QPushButton::clicked,this,[this]{stopAll();});
-        connect(&heartbeat,&QTimer::timeout,this,[this]{if(!client)return;if(lastRx.elapsed()>15000||(!authenticated&&lastRx.elapsed()>10000)){disconnectClient();return;}if(authenticated)send(6);});
+        connect(&heartbeat,&QTimer::timeout,this,[this]{if(!client)return;if(lastRx.elapsed()>15000||(!authenticated&&authAge.elapsed()>10000)){disconnectClient();return;}if(authenticated)send(6);});
+        connect(&tokenTimer,&QTimer::timeout,this,[this]{if(listener.isListening()&&!authenticated){closeQr();renewToken();}});
         connect(&pump,&QTimer::timeout,this,[this]{
 #ifdef Q_OS_WIN
             if(loopback.active()){

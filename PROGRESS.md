@@ -48,3 +48,5 @@ Mode-change sprint: Android requests changes from the visible Activity, updates 
 
 - [x] Native Opus encoder/decoder source, Android JNI, desktop capability flag and codec roundtrip tests.
 - [ ] Verify Opus CI and real microphone/speaker audio; native H.264 and WebRTC remain open.
+
+DirectShow integration commit 9cb2e7e: all three builds passed (47385889745). Queue commit ffde66f: all builds including Android queue tests passed (47386110429). UI/package commit 95c5d9e Android passed; desktop compile exposed incorrect Qt enum, corrected here. Added expiring fresh tokens (120-second rotation while idle), immediate invalidation after authentication, and absolute unauthenticated connection timeout. Latest combined build pending.

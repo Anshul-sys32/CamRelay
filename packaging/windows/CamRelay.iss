@@ -21,14 +21,12 @@ RestartApplications=no
 [Files]
 Source: "..\..\dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-[Icons]
-Name: "{group}\CamRelay"; Filename: "{app}\camrelay.exe"; WorkingDir: "{app}"
-Name: "{group}\Uninstall CamRelay"; Filename: "{uninstallexe}"
-
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Icons]
+Name: "{group}\CamRelay"; Filename: "{app}\camrelay.exe"; WorkingDir: "{app}"
+Name: "{group}\Uninstall CamRelay"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\CamRelay"; Filename: "{app}\camrelay.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
