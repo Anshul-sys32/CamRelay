@@ -625,9 +625,12 @@ public:
             QMessageBox dialog(this);dialog.setWindowTitle("About CamRelay");dialog.setTextFormat(Qt::PlainText);
             dialog.setText("CamRelay\nNative local media relay\n\nDeveloper: Anshul Chauhan\nGitHub: Anshul-sys32");
             auto *profile=dialog.addButton("Open GitHub profile",QMessageBox::ActionRole);
+            auto *support=dialog.addButton("Buy me a coffee",QMessageBox::ActionRole);
             dialog.addButton(QMessageBox::Close);dialog.exec();
             if(dialog.clickedButton()==profile&&!QDesktopServices::openUrl(QUrl("https://github.com/Anshul-sys32")))
                 QMessageBox::information(this,"GitHub profile","https://github.com/Anshul-sys32");
+            if(dialog.clickedButton()==support&&!QDesktopServices::openUrl(QUrl("https://support.anshulchauhan405405.workers.dev/")))
+                QMessageBox::information(this,"Support the developer","https://support.anshulchauhan405405.workers.dev/");
         });
         nav->addWidget(label("LOCAL NETWORK\nNo cloud account","muted"));
         shell->addWidget(navigation);
