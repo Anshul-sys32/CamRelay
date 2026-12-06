@@ -622,9 +622,12 @@ public:
         auto *developer=new QPushButton("About CamRelay");role(developer,"nav");
         nav->addWidget(developer);
         connect(developer,&QPushButton::clicked,this,[this]{
-            QMessageBox dialog(this);dialog.setWindowTitle("About CamRelay");dialog.setTextFormat(Qt::RichText);
-            dialog.setText("CamRelay<br>Native local media relay<br><br>Developer: Anshul Chauhan<br><a href='https://github.com/Anshul-sys32'>GitHub · Anshul-sys32</a>");
-            dialog.setTextInteractionFlags(Qt::TextBrowserInteraction);dialog.setStandardButtons(QMessageBox::Close);dialog.exec();
+            QMessageBox dialog(this);dialog.setWindowTitle("About CamRelay");dialog.setTextFormat(Qt::PlainText);
+            dialog.setText("CamRelay\nNative local media relay\n\nDeveloper: Anshul Chauhan\nGitHub: Anshul-sys32");
+            auto *profile=dialog.addButton("Open GitHub profile",QMessageBox::ActionRole);
+            dialog.addButton(QMessageBox::Close);dialog.exec();
+            if(dialog.clickedButton()==profile&&!QDesktopServices::openUrl(QUrl("https://github.com/Anshul-sys32")))
+                QMessageBox::information(this,"GitHub profile","https://github.com/Anshul-sys32");
         });
         nav->addWidget(label("LOCAL NETWORK\nNo cloud account","muted"));
         shell->addWidget(navigation);
