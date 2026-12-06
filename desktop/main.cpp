@@ -82,7 +82,10 @@ public:
     }
     bool push(const QImage &image) {
         if(fd<0) return false;
-        QImage rgb=image.scaled(width,height,Qt::IgnoreAspectRatio,Qt::FastTransformation).convertToFormat(QImage::Format_RGB888);
+        // Preserve the rotated image's aspect ratio within the negotiated output size.
+        QImage rgb(width,height,QImage::Format_RGB888);rgb.fill(Qt::black);
+        const auto scaled=image.scaled(width,height,Qt::KeepAspectRatio,Qt::FastTransformation);
+        {QPainter painter(&rgb);painter.drawImage((width-scaled.width())/2,(height-scaled.height())/2,scaled);}
         QByteArray raw(size,'\0');
         auto y=[](int r,int g,int b){return qBound(16,(66*r+129*g+25*b+128)/256+16,235);};
         auto u=[](int r,int g,int b){return qBound(16,(-38*r-74*g+112*b+128)/256+128,240);};
@@ -129,6 +132,11 @@ class Window : public QWidget {
     QLabel *connectionBadge=new QLabel("Offline");
     QLabel *micState=new QLabel("Off"),*camState=new QLabel("Off"),*speakerState=new QLabel("Off");
     bool darkTheme=true;
+    int cameraRotation=0;
+    bool cameraMirrored=false;
+    QImage lastCameraFrame;
+    QComboBox *rotationSelector=new QComboBox;
+    QCheckBox *mirrorCamera=new QCheckBox("Mirror");
     static void role(QWidget *w,const char *name){w->setProperty("role",name);}
     static void refreshStyle(QWidget *w){w->style()->unpolish(w);w->style()->polish(w);w->update();}
     void applyTheme(){
@@ -233,6 +241,7 @@ class Window : public QWidget {
 #ifdef Q_OS_LINUX
         virtualCamera.closeDevice();
 #endif
+        lastCameraFrame=QImage();
         preview->clear();preview->setText("Camera is idle\nConnect your phone and enable camera");
         mediaInfo->clear();
     }
@@ -318,13 +327,29 @@ class Window : public QWidget {
 #endif
         return true;
     }
+    QImage orientedFrame(const QImage &image) const{
+        QImage result=image;
+        if(cameraRotation!=0)result=result.transformed(QTransform().rotate(cameraRotation),Qt::FastTransformation);
+        // Mirror the displayed horizontal axis, after rotation.
+        if(cameraMirrored)result=result.mirrored(true,false);
+        return result;
+    }
+    void displayFrame(const QImage &image){
+        if(preview->isVisible()&&!image.isNull()&&!preview->contentsRect().isEmpty())
+            preview->setPixmap(QPixmap::fromImage(image).scaled(preview->contentsRect().size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+    }
+    void refreshCameraPreview(){
+        if(!lastCameraFrame.isNull())displayFrame(orientedFrame(lastCameraFrame));
+    }
     void publishFrame(const QImage &image){
-        if(isVisible())preview->setPixmap(QPixmap::fromImage(image).scaled(preview->size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        lastCameraFrame=image;
+        const QImage oriented=orientedFrame(image);
+        displayFrame(oriented);
 #ifdef Q_OS_WIN
-        windowsCamera.push(image);
+        windowsCamera.push(oriented);
 #endif
 #ifdef Q_OS_LINUX
-        if(!videoNode->text().isEmpty()&&!virtualCamera.push(image))disconnectClient();
+        if(!videoNode->text().isEmpty()&&!virtualCamera.push(oriented))disconnectClient();
 #endif
     }
     void handle(quint8 type,const QByteArray &data){
@@ -441,6 +466,12 @@ class Window : public QWidget {
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
     }
 protected:
+    bool eventFilter(QObject *object,QEvent *event) override{
+        if(object==preview&&(event->type()==QEvent::Resize||event->type()==QEvent::Show)){
+            QTimer::singleShot(0,this,[this]{refreshCameraPreview();});
+        }
+        return QWidget::eventFilter(object,event);
+    }
     void closeEvent(QCloseEvent *event) override {
         if(!quitting&&tray.isVisible()){hide();event->ignore();}
         else {stopAll();event->accept();}
@@ -568,9 +599,36 @@ public:
         auto *mainRow=new QHBoxLayout;mainRow->setSpacing(12);
         auto *viewLayout=new QVBoxLayout;viewLayout->setContentsMargins(14,14,14,14);viewLayout->setSpacing(10);
         viewLayout->addWidget(label("Live preview","heading"));
+        auto *orientationBar=new QHBoxLayout;
+        auto *rotateLeft=new QPushButton("↶ 90°"),*rotateRight=new QPushButton("↷ 90°");
+        rotateLeft->setToolTip("Rotate camera 90 degrees counterclockwise");
+        rotateRight->setToolTip("Rotate camera 90 degrees clockwise");
+        rotateLeft->setAccessibleName("Rotate camera counterclockwise");
+        rotateRight->setAccessibleName("Rotate camera clockwise");
+        rotationSelector->setAccessibleName("Camera rotation");
+        for(int angle:{0,90,180,270})rotationSelector->addItem(QString::number(angle)+"°",angle);
+        const int savedAngle=QSettings().value("camera/rotation",0).toInt();
+        const int rotationIndex=rotationSelector->findData(savedAngle);
+        rotationSelector->setCurrentIndex(rotationIndex<0?0:rotationIndex);
+        cameraRotation=rotationSelector->currentData().toInt();
+        cameraMirrored=QSettings().value("camera/mirror",false).toBool();
+        mirrorCamera->setChecked(cameraMirrored);
+        mirrorCamera->setToolTip("Flip the rotated camera image horizontally");
+        orientationBar->addWidget(rotateLeft);orientationBar->addWidget(rotationSelector,1);orientationBar->addWidget(rotateRight);
+        viewLayout->addLayout(orientationBar);
+        viewLayout->addWidget(mirrorCamera);
+        connect(rotateLeft,&QPushButton::clicked,this,[this]{rotationSelector->setCurrentIndex((rotationSelector->currentIndex()+3)%4);});
+        connect(rotateRight,&QPushButton::clicked,this,[this]{rotationSelector->setCurrentIndex((rotationSelector->currentIndex()+1)%4);});
+        connect(rotationSelector,&QComboBox::currentIndexChanged,this,[this](int){
+            cameraRotation=rotationSelector->currentData().toInt();
+            QSettings().setValue("camera/rotation",cameraRotation);refreshCameraPreview();
+        });
+        connect(mirrorCamera,&QCheckBox::toggled,this,[this](bool enabled){
+            cameraMirrored=enabled;QSettings().setValue("camera/mirror",enabled);refreshCameraPreview();
+        });
         preview->setObjectName("preview");preview->setMinimumSize(220,220);preview->setAlignment(Qt::AlignCenter);
-        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);viewLayout->addWidget(preview,1);
-        viewLayout->addWidget(label("Camera output continues when the window is hidden.","muted"));
+        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);preview->installEventFilter(this);viewLayout->addWidget(preview,1);
+        viewLayout->addWidget(label("Rotation and mirror apply to preview and virtual camera output.","muted"));
         mainRow->addWidget(card(viewLayout),3);
         auto *connection=card(form);mainRow->addWidget(connection,2);
         dash->addLayout(mainRow,1);
