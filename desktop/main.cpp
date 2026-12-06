@@ -6,6 +6,7 @@
 #include <memory>
 #include "discovery.h"
 #include "pairingqr.h"
+#include "app_icon.h"
 #include "opus_codec.h"
 #include "h264_decoder.h"
 #include "identity.h"
@@ -662,7 +663,7 @@ public:
             auto n=qMin<qsizetype>(audioPending.size(),sink->bytesFree());n-=n%2;
             if(n>0){auto written=sinkIo->write(audioPending.constData(),n);if(written>0)audioPending.remove(0,written);}
         });
-        tray.setIcon(style()->standardIcon(QStyle::SP_ComputerIcon));
+        tray.setIcon(QApplication::windowIcon());
         auto *showAction=trayMenu.addAction("Open CamRelay");
         auto *stopAction=trayMenu.addAction("Stop streaming");
         auto *quitAction=trayMenu.addAction("Quit");
@@ -677,4 +678,4 @@ public:
     }
     ~Window() override {stopAll();}
 };
-int main(int argc,char **argv){QApplication app(argc,argv);app.setStyle("Fusion");app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}
+int main(int argc,char **argv){QApplication app(argc,argv);app.setStyle("Fusion");app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");app.setWindowIcon(camrelayAppIcon());Window window;window.show();return app.exec();}
