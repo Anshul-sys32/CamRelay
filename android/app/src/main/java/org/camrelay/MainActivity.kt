@@ -11,17 +11,27 @@ import android.os.Looper
 import android.text.InputType
 import android.widget.*
 import android.app.AlertDialog
-import com.google.zxing.integration.android.IntentIntegrator
+import android.content.res.Configuration
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.view.View
+import android.view.Gravity
+import android.view.WindowInsets
+import android.text.TextWatcher
+import android.text.Editable
 import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var host: EditText
     private lateinit var pin: EditText
     private lateinit var token: EditText
-    private lateinit var mic: CheckBox
-    private lateinit var cam: CheckBox
-    private lateinit var speaker: CheckBox
-    private lateinit var front: CheckBox
+    private lateinit var mic: Switch
+    private lateinit var cam: Switch
+    private lateinit var speaker: Switch
+    private lateinit var front: Switch
     private lateinit var status: TextView
     private lateinit var start: Button
     private lateinit var nearby: LinearLayout
@@ -36,7 +46,17 @@ class MainActivity : Activity() {
     private var lastActive: Boolean? = null
     private var lastSwitching=false
     private lateinit var applyModes:Button
-    private lateinit var h264:CheckBox
+    private lateinit var stopButton:Button
+    private lateinit var connectionChip:TextView
+    private lateinit var target:TextView
+    private lateinit var homePage:ScrollView
+    private lateinit var settingsPage:ScrollView
+    private lateinit var navigation:Button
+    private lateinit var footer:LinearLayout
+    private lateinit var headerTitle:TextView
+    private var inSettings=false
+    private val qrRequest=31
+    private lateinit var h264: Switch
     private fun refreshPairingButtons() {
         val available=!RelayService.active && PairingStore.load(this)!=null
         savedButton.isEnabled=available
@@ -48,6 +68,17 @@ class MainActivity : Activity() {
             status.text = RelayService.status
             val active=RelayService.active
             start.isEnabled = !active
+            start.visibility=if(active)View.GONE else View.VISIBLE
+            applyModes.visibility=if(active)View.VISIBLE else View.GONE
+            stopButton.visibility=if(active)View.VISIBLE else View.GONE
+            val connected=RelayService.connected
+            val label=if(connected)"Connected" else if(active)"Connecting" else "Offline"
+            if(connectionChip.text.toString()!=label){
+                connectionChip.text=label
+                connectionChip.setTextColor(if(connected)accent else muted)
+                connectionChip.background=round(if(connected)accentSurface else surfaceAlt,12)
+            }
+            updateTarget()
             scanQr.isEnabled = !active
             h264.isEnabled=!active
             host.isEnabled=!active;pin.isEnabled=!active;token.isEnabled=!active;remember.isEnabled=!active
@@ -64,74 +95,196 @@ class MainActivity : Activity() {
             handler.postDelayed(this, 500)
         }
     }
+    private val night get()=(resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES
+    private fun color(light:String,dark:String)=Color.parseColor(if(night)dark else light)
+    private val pageColor get()=color("#F2F5F8","#101419")
+    private val surface get()=color("#FFFFFF","#171D25")
+    private val surfaceAlt get()=color("#E8EEF4","#222C37")
+    private val ink get()=color("#172535","#EAF0F7")
+    private val muted get()=color("#536477","#A0AEC0")
+    private val line get()=color("#D8E1E9","#303B49")
+    private val accent get()=color("#087F73","#91E4D1")
+    private val accentSurface get()=color("#E0F3EE","#1D3734")
+    private val accentInk get()=color("#FFFFFF","#102B25")
+    private val danger get()=color("#A62336","#FFA8A8")
+    private fun dp(n:Int)=(n*resources.displayMetrics.density+.5f).toInt()
+    private fun round(fill:Int,radius:Int=16,border:Int?=null)=GradientDrawable().apply{
+        setColor(fill);cornerRadius=dp(radius).toFloat();if(border!=null)setStroke(dp(1),border)
+    }
+    private fun vertical()=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+    private fun horizontal()=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+    private fun LinearLayout.addBlock(view:View,top:Int=0){
+        addView(view,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(top)})
+    }
+    private fun label(value:String,size:Float=14f,strong:Boolean=false,tone:Int=ink)=TextView(this).apply{
+        text=value;textSize=size;setTextColor(tone);includeFontPadding=false
+        if(strong)typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+        setLineSpacing(dp(2).toFloat(),1f)
+    }
+    private fun actionButton(name:String,kind:String="secondary",action:()->Unit)=Button(this).apply{
+        text=name;isAllCaps=false;textSize=14f;typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+        minHeight=dp(48);minimumHeight=dp(48);minWidth=0;minimumWidth=0
+        stateListAnimator=null;backgroundTintList=null
+        val fill=if(kind=="primary")accent else surfaceAlt
+        val fg=when(kind){"primary"->accentInk;"danger"->danger;else->ink}
+        background=StateListDrawable().apply{
+            addState(intArrayOf(-android.R.attr.state_enabled),round(pageColor,12,line))
+            addState(intArrayOf(android.R.attr.state_pressed),round(if(kind=="primary")accent else accentSurface,12,accent))
+            addState(intArrayOf(),round(fill,12,if(kind=="primary")null else line))
+        }
+        setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(muted,fg)))
+        setPadding(dp(13),dp(9),dp(13),dp(9));setOnClickListener{action()}
+    }
+    private fun card(parent:LinearLayout,top:Int=12)=vertical().apply{
+        setPadding(dp(16),dp(16),dp(16),dp(16));background=round(surface,17,line);parent.addBlock(this,top)
+    }
+    private fun section(parent:LinearLayout,title:String,subtitle:String?=null){
+        parent.addBlock(label(title,19f,true),22)
+        if(subtitle!=null)parent.addBlock(label(subtitle,13f,false,muted),6)
+    }
+    private fun switchControl(title:String,checked:Boolean)=Switch(this).apply{
+        text=title;isChecked=checked;setTextColor(ink);textSize=15f;showText=false
+        minHeight=dp(48);switchPadding=dp(12)
+        thumbTintList=ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(muted,accent,muted))
+        trackTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(accentSurface,surfaceAlt))
+    }
+    private fun mode(parent:LinearLayout,title:String,description:String,checked:Boolean):Switch{
+        val panel=card(parent,8)
+        val row=horizontal();panel.addBlock(row)
+        val details=vertical();row.addView(details,LinearLayout.LayoutParams(0,-2,1f))
+        details.addBlock(label(title,17f,true));details.addBlock(label(description,13f,false,muted),5)
+        val control=switchControl("",checked).apply{contentDescription=title}
+        row.addView(control,LinearLayout.LayoutParams(-2,-2))
+        fun highlight(){panel.background=round(surface,17,if(control.isChecked)accent else line)}
+        highlight();control.setOnCheckedChangeListener{_,_->highlight()}
+        row.setOnClickListener{if(control.isEnabled)control.toggle()}
+        return control
+    }
+    private fun showSettings(show:Boolean){
+        inSettings=show
+        homePage.visibility=if(show)View.GONE else View.VISIBLE
+        settingsPage.visibility=if(show)View.VISIBLE else View.GONE
+        footer.visibility=if(show)View.GONE else View.VISIBLE
+        navigation.text=if(show)"Back" else "Settings"
+        headerTitle.text=if(show)"Settings" else "CamRelay"
+    }
+    private fun openManual(){
+        showSettings(true);advanced.visibility=View.VISIBLE;advancedToggle.text="Hide manual connection"
+        settingsPage.post{settingsPage.fullScroll(View.FOCUS_DOWN)}
+    }
+    private fun updateTarget(){
+        val address=host.text.toString().trim()
+        val ready=address.isNotBlank()&&pin.text.toString().trim().matches(Regex("[0-9a-fA-F]{64}"))&&token.text.toString().trim().matches(Regex("[0-9a-fA-F]{48}"))
+        val value=when{RelayService.connected->"Secure session active";address.isBlank()->"No computer selected";ready->"$address · ready to connect";else->"$address · pairing required"}
+        if(target.text.toString()!=value)target.text=value
+    }
+    @Suppress("DEPRECATION")
+    private fun launchScanner(){
+        if(RelayService.active)return
+        try{startActivityForResult(Intent(this,QrScannerActivity::class.java),qrRequest)}
+        catch(e:Exception){Toast.makeText(this,"Scanner unavailable. Use manual pairing.",Toast.LENGTH_LONG).show();openManual()}
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        fun dp(value:Int)=(value*resources.displayMetrics.density).toInt()
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20),dp(16),dp(20),dp(24)) }
-        fun section(title:String){body.addView(TextView(this).apply{text=title;textSize=19f;setTypeface(typeface,android.graphics.Typeface.BOLD);setPadding(0,dp(20),0,dp(6))})}
-        val scroll = ScrollView(this).apply { addView(body) }
-        setContentView(scroll)
-        body.addView(TextView(this).apply { text = "CamRelay"; textSize = 30f;setTypeface(typeface,android.graphics.Typeface.BOLD) })
-        body.addView(TextView(this).apply{text="Your phone. Your camera, mic and speaker.";textSize=15f})
-        fun field(label: String, secret: Boolean = false, container:LinearLayout=body): EditText {
-            container.addView(TextView(this).apply { text = label })
-            return EditText(this).apply {
-                isSingleLine = true
-                inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                isSaveEnabled = false
-                container.addView(this)
+        val root=vertical().apply{setBackgroundColor(pageColor)}
+        if(Build.VERSION.SDK_INT>=30){
+            window.setDecorFitsSystemWindows(false)
+            root.setOnApplyWindowInsetsListener{v,insets->
+                val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val keyboard=insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(bars.left,bars.top,bars.right,maxOf(bars.bottom,keyboard.bottom));insets
             }
         }
-        section("1. Find your computer")
-        body.addView(TextView(this).apply { text = "Nearby devices are unverified until securely paired." })
-        body.addView(CheckBox(this).apply {
-            text = "Discover computers on local network"; isChecked = true
-            setOnCheckedChangeListener { _, enabled ->
-                scanEnabled = enabled
-                if (enabled) startDiscovery() else stopDiscovery()
-            }
-        })
-        nearby = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; body.addView(this) }
-        section("2. Pair securely")
-        advancedToggle=Button(this).apply{text="Show manual connection";body.addView(this)}
-        advanced=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=android.view.View.GONE;body.addView(this)}
-        advancedToggle.setOnClickListener{
-            val visible=advanced.visibility!=android.view.View.VISIBLE
-            advanced.visibility=if(visible)android.view.View.VISIBLE else android.view.View.GONE
-            advancedToggle.text=if(visible)"Hide manual connection" else "Show manual connection"
+        setContentView(root)
+        val header=horizontal().apply{setPadding(dp(20),dp(14),dp(20),dp(12))}
+        val brand=vertical();headerTitle=label("CamRelay",27f,true);brand.addBlock(headerTitle)
+        brand.addBlock(label("LOCAL MEDIA RELAY",11f,true,muted),4)
+        header.addView(brand,LinearLayout.LayoutParams(0,-2,1f))
+        navigation=actionButton("Settings"){showSettings(!inSettings)}
+        header.addView(navigation,LinearLayout.LayoutParams(-2,-2));root.addBlock(header)
+        val pageHost=FrameLayout(this);root.addView(pageHost,LinearLayout.LayoutParams(-1,0,1f))
+        fun page():Pair<ScrollView,LinearLayout>{
+            val body=vertical().apply{setPadding(dp(20),0,dp(20),dp(20))}
+            val scroll=ScrollView(this).apply{isFillViewport=true;clipToPadding=false;addView(body)}
+            pageHost.addView(scroll,FrameLayout.LayoutParams(-1,-1));return scroll to body
         }
-        host = field("Computer LAN IPv4 or hostname",container=advanced)
-        pin = field("SHA-256 certificate pin",container=advanced)
-        token = field("Pairing token",true,advanced)
-        scanQr=Button(this).apply { text="Scan PC pairing QR"; setOnClickListener {
-            if(!RelayService.active) IntentIntegrator(this@MainActivity).setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
-                .setPrompt("Scan the QR on your CamRelay PC").setBeepEnabled(false).setOrientationLocked(false).initiateScan()
-        };body.addView(this) }
-        savedButton=Button(this).apply { text="Use remembered PC credentials";setOnClickListener {
-            PairingStore.load(this@MainActivity)?.let { saved ->
-                if(host.text.isBlank()) host.setText(saved.host)
-                pin.setText(saved.pin);token.setText(saved.token)
+        val (home,body)=page();homePage=home
+        val (settings,preferences)=page();settingsPage=settings
+        val connection=card(body,0)
+        val top=horizontal();top.addView(label("Connection",19f,true),LinearLayout.LayoutParams(0,-2,1f))
+        connectionChip=label("Offline",12f,true,muted).apply{setPadding(dp(11),dp(7),dp(11),dp(7));background=round(surfaceAlt,12)}
+        top.addView(connectionChip);connection.addBlock(top)
+        target=label("No computer selected",15f,true);connection.addBlock(target,14)
+        status=label("Stopped",13f,false,muted);connection.addBlock(status,6)
+        scanQr=actionButton("Scan pairing QR","primary"){launchScanner()};connection.addBlock(scanQr,16)
+        savedButton=actionButton("Use remembered PC"){
+            PairingStore.load(this)?.let{saved->
+                if(host.text.isBlank())host.setText(saved.host)
+                pin.setText(saved.pin);token.setText(saved.token);updateTarget()
             }
-        };body.addView(this) }
-        forgetButton=Button(this).apply { text="Forget saved credentials on phone";setOnClickListener {
-            if(PairingStore.clear(this@MainActivity)){pin.text.clear();token.text.clear()
-                Toast.makeText(this@MainActivity,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show();refreshPairingButtons()}
-        };body.addView(this) }
-        remember=CheckBox(this).apply{text="Remember PC and reconnect after network interruptions";isChecked=true;body.addView(this)}
-        section("3. Choose media")
-        fun option(label: String, checked: Boolean = false) = CheckBox(this).apply { text = label; isChecked = checked; minHeight=dp(48);body.addView(this) }
-        mic = option("Microphone to PC", true)
-        cam = option("Camera to PC", true)
-        speaker = option("PC audio to phone")
-        front = option("Use front camera")
-        h264 = option("Experimental hardware H.264 (requires PC decoder)")
-        start = Button(this).apply { text = "Connect"; setOnClickListener { requestStart() }; body.addView(this) }
-        applyModes=Button(this).apply { text="Apply modes to active connection";isEnabled=false;setOnClickListener{requestModeChange()};body.addView(this) }
-        body.addView(Button(this).apply { text = "Stop streaming"; setOnClickListener { stopService(Intent(this@MainActivity, RelayService::class.java)) } })
-        section("Session status")
-        status = TextView(this).apply { textSize = 16f;setTypeface(typeface,android.graphics.Typeface.BOLD);body.addView(this) }
-        body.addView(TextView(this).apply { text = "Streaming remains active when you leave this screen. Use the persistent notification to stop. Verify the certificate pin directly on your computer." })
+        };connection.addBlock(savedButton,8)
+        section(body,"Media modes","Choose the features you want to relay.")
+        mic=mode(body,"Microphone","Phone → computer",true)
+        cam=mode(body,"Camera","Phone → computer",true)
+        speaker=mode(body,"Speaker","Computer → phone",false)
+        val cameraOptions=card(body,8)
+        front=switchControl("Use front camera",false);cameraOptions.addBlock(front)
+        section(body,"Nearby computers","Devices on your network · unverified")
+        nearby=vertical();body.addBlock(nearby,8)
+        body.addBlock(label("Streaming can continue when you leave the app. Stop from the notification at any time.",12f,false,muted),16)
+
+        section(preferences,"Connection preferences")
+        val connectionPrefs=card(preferences)
+        val discover=switchControl("Local device discovery",true)
+        discover.setOnCheckedChangeListener{_,enabled->scanEnabled=enabled;if(enabled)startDiscovery()else stopDiscovery()}
+        connectionPrefs.addBlock(discover)
+        remember=CheckBox(this).apply{text="Remember PC and reconnect";textSize=15f;setTextColor(ink);isChecked=true;buttonTintList=ColorStateList.valueOf(accent);minHeight=dp(48)}
+        connectionPrefs.addBlock(remember,4)
+        forgetButton=actionButton("Forget remembered PC","danger"){
+            if(PairingStore.clear(this)){pin.text.clear();token.text.clear()
+                Toast.makeText(this,"Also revoke access on PC to fully unpair.",Toast.LENGTH_LONG).show();refreshPairingButtons();updateTarget()}
+        };connectionPrefs.addBlock(forgetButton,8)
+        section(preferences,"Video")
+        val video=card(preferences)
+        h264=switchControl("Experimental hardware H.264",false);video.addBlock(h264)
+        video.addBlock(label("Requires a compatible hardware encoder and PC decoder. Leave off for JPEG.",13f,false,muted),6)
+        section(preferences,"Advanced connection","Manual pairing if QR scanning or discovery fails.")
+        val manual=card(preferences)
+        advancedToggle=actionButton("Show manual connection"){
+            val visible=advanced.visibility!=View.VISIBLE
+            advanced.visibility=if(visible)View.VISIBLE else View.GONE
+            advancedToggle.text=if(visible)"Hide manual connection"else "Show manual connection"
+        };manual.addBlock(advancedToggle)
+        advanced=vertical().apply{visibility=View.GONE};manual.addBlock(advanced,8)
+        fun field(title:String,secret:Boolean=false):EditText{
+            advanced.addBlock(label(title,13f,true,muted),12)
+            return EditText(this).apply{
+                isSingleLine=true;textSize=14f;setTextColor(ink);setHintTextColor(muted)
+                inputType=if(secret)InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                isSaveEnabled=false;backgroundTintList=null;background=round(pageColor,10,line)
+                minHeight=dp(48);setPadding(dp(12),dp(10),dp(12),dp(10));advanced.addBlock(this,6)
+            }
+        }
+        host=field("Computer IP address or hostname");pin=field("SHA-256 certificate pin");token=field("Pairing token",true)
+        manual.addBlock(label("Verify the fingerprint directly on your computer. Never share pairing secrets.",12f,false,muted),12)
+        val watcher=object:TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){updateTarget()}
+            override fun afterTextChanged(s:Editable?){}
+        }
+        listOf(host,pin,token).forEach{it.addTextChangedListener(watcher)}
+        footer=horizontal().apply{setPadding(dp(20),dp(10),dp(20),dp(14));setBackgroundColor(pageColor)}
+        start=actionButton("Connect","primary"){requestStart()}
+        applyModes=actionButton("Apply modes","primary"){requestModeChange()}.apply{visibility=View.GONE;isEnabled=false}
+        stopButton=actionButton("Stop","danger"){stopService(Intent(this,RelayService::class.java))}.apply{visibility=View.GONE}
+        footer.addView(start,LinearLayout.LayoutParams(0,-2,1f))
+        footer.addView(applyModes,LinearLayout.LayoutParams(0,-2,1f))
+        footer.addView(stopButton,LinearLayout.LayoutParams(-2,-2).apply{leftMargin=dp(8)})
+        root.addBlock(footer)
+        showSettings(false);updateTarget();refreshPairingButtons();root.requestApplyInsets()
     }
+    @Deprecated("Native back navigation returns from settings to overview")
+    override fun onBackPressed(){if(inSettings)showSettings(false)else super.onBackPressed()}
     private fun requestModeChange(){
         if(!RelayService.connected||RelayService.switching)return
         val mask=(if(mic.isChecked)1 else 0) or (if(cam.isChecked)2 else 0) or (if(speaker.isChecked)4 else 0)
@@ -152,7 +305,7 @@ class MainActivity : Activity() {
         if (mask == 0 || host.text.toString().trim().isEmpty() ||
             !pin.text.toString().trim().matches(Regex("[0-9a-fA-F]{64}")) ||
             !token.text.toString().trim().matches(Regex("[0-9a-fA-F]{48}"))) {
-            advanced.visibility=android.view.View.VISIBLE;advancedToggle.text="Hide manual connection"
+            openManual()
             Toast.makeText(this,"Scan a pairing QR or enter host, pin and token; select a mode",Toast.LENGTH_LONG).show(); return
         }
         val needed = mutableListOf<String>()
@@ -174,11 +327,12 @@ class MainActivity : Activity() {
         try { startForegroundService(intent) }
         catch (e: Exception) { Toast.makeText(this, "Unable to start service: ${e.message}", Toast.LENGTH_LONG).show() }
     }
-    @Deprecated("Uses the scanner library's Activity result interface")
-    override fun onActivityResult(requestCode: Int,resultCode: Int,data: Intent?) {
-        val result=IntentIntegrator.parseActivityResult(requestCode,resultCode,data)
-        if(result==null){super.onActivityResult(requestCode,resultCode,data);return}
-        val raw=result.contents?:return
+    @Deprecated("Native QR activity returns a result")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=qrRequest)return
+        if(resultCode!=RESULT_OK){openManual();return}
+        val raw=data?.getStringExtra("qr")?:return
         try {
             require(raw.length<=1024)
             val qr=JSONObject(raw)
@@ -191,7 +345,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this).setTitle("Pair with this PC?")
                 .setMessage("Only accept a QR displayed directly on your own PC. Address: "+ip)
                 .setNegativeButton("Cancel",null).setPositiveButton("Use QR"){_,_->
-                    host.setText(ip);pin.setText(p);token.setText(t)
+                    host.setText(ip);pin.setText(p);token.setText(t);showSettings(false);updateTarget()
                 }.show()
         }catch(_:Exception){Toast.makeText(this,"Invalid CamRelay pairing QR",Toast.LENGTH_LONG).show()}
     }
@@ -207,26 +361,25 @@ class MainActivity : Activity() {
     private fun startDiscovery() {
         if (!scanEnabled || discovery != null || !::nearby.isInitialized) return
         nearby.removeAllViews()
-        nearby.addView(TextView(this).apply { text = "Searching local network…" })
+        nearby.addBlock(label("Searching local network…",14f,false,muted),6)
         val scan = LanDiscovery { devices ->
             handler.post {
                 if (discovery == null || !scanEnabled || isDestroyed) return@post
                 nearby.removeAllViews()
-                if (devices.isEmpty()) nearby.addView(TextView(this).apply {
-                    text = "No computers found. Start listening on PC, check Wi-Fi/firewall, or enter IP manually."
-                })
+                if(devices.isEmpty())card(nearby,0).addBlock(label("No computers found yet. Start listening on your PC or use manual pairing in Settings.",13f,false,muted))
                 for (device in devices) {
-                    nearby.addView(Button(this).apply {
-                        text = device.name + " (" + device.host + ")" + if (device.busy) " · busy" else ""
-                        isEnabled = !device.busy
-                        setOnClickListener {
-                            if(RelayService.active)return@setOnClickListener
-                            if (host.text.toString() != device.host) { pin.text.clear(); token.text.clear() }
-                            host.setText(device.host)
-                            advanced.visibility=android.view.View.VISIBLE;advancedToggle.text="Hide manual connection"
-                            Toast.makeText(this@MainActivity,"Scan the PC QR or enter its verified pin and token.",Toast.LENGTH_LONG).show()
+                    val panel=card(nearby,8)
+                    val row=horizontal();panel.addBlock(row)
+                    val details=vertical();row.addView(details,LinearLayout.LayoutParams(0,-2,1f))
+                    details.addBlock(label(device.name,15f,true))
+                    details.addBlock(label(device.host+(if(device.busy)" · Busy"else " · Available"),12f,false,muted),4)
+                    row.addView(actionButton("Select"){
+                        if(!RelayService.active){
+                            if(host.text.toString()!=device.host){pin.text.clear();token.text.clear()}
+                            host.setText(device.host);updateTarget()
+                            Toast.makeText(this,"Scan the PC QR or use remembered credentials.",Toast.LENGTH_SHORT).show()
                         }
-                    })
+                    }.apply{isEnabled=!device.busy&&!RelayService.active},LinearLayout.LayoutParams(-2,-2))
                 }
             }
         }
@@ -238,7 +391,7 @@ class MainActivity : Activity() {
         discovery = null
         if (::nearby.isInitialized) {
             nearby.removeAllViews()
-            nearby.addView(TextView(this).apply { text = "Discovery paused. Manual IP remains available." })
+            nearby.addBlock(label("Discovery paused. Manual pairing is available in Settings.",13f,false,muted),6)
         }
     }
     override fun onResume() { super.onResume(); lastActive=null;handler.post(refresh); startDiscovery() }
