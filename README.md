@@ -1,5 +1,7 @@
 # CamRelay
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Native Android and desktop media relay. No browser, WebView, local web server or JavaScript runtime.
 
 **Experimental native MVP. Earlier Android, Windows and Linux builds passed; new changes and hardware streaming require validation.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
@@ -70,3 +72,7 @@ Current Android requests Opus audio using the protocol capability flag. Both app
 ## Experimental hardware H.264
 
 Optional, disabled by default. On desktop select a trusted native OpenH264 2.7.0 decoder DLL/shared object in Media devices before listening (not bundled; matching upstream headers are fetched at build time). On Android select Experimental hardware H.264 before connecting. Camera2 feeds a hardware MediaCodec AVC baseline encoder surface; codec requests 30 fps, 1.5 Mbps, one-second keyframes, no B frames. Decoder outputs local RGB to preview or configured virtual camera. Encoder availability, actual frame rate, rotation and bitstream compatibility depend on hardware. On unsupported devices stop and reconnect with H.264 unchecked to use JPEG; no silent fallback. Video queue preserves inter-frame order and discards dependent frames after overflow until a complete IDR with SPS/PPS. This still uses TLS TCP, not RTP/WebRTC. This experimental path needs physical validation and distribution/license review.
+
+## License
+
+CamRelay's original source code and documentation are licensed under the [MIT License](LICENSE). Third-party libraries, frameworks, codecs, and optional virtual-device drivers remain subject to their respective licenses and distribution requirements. The MIT license for CamRelay does not relicense those dependencies or grant third-party patent rights. Review applicable notices and redistribution requirements before publishing binary packages.
