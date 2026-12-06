@@ -60,6 +60,23 @@ class VirtualCamera {
     int width=0, height=0, stride=0, size=0;
 public:
     ~VirtualCamera(){closeDevice();}
+    static QString findCamRelayDevice(){
+        const QDir root("/sys/class/video4linux");
+        for(const auto &node:root.entryList(QStringList{"video*"},QDir::Dirs|QDir::NoDotAndDotDot,QDir::Name)){
+            if(!QRegularExpression("^video[0-9]+$").match(node).hasMatch())continue;
+            QFile name(root.filePath(node+"/name"));
+            if(!name.open(QIODevice::ReadOnly)||name.readAll().trimmed()!="CamRelay")continue;
+            const QString path="/dev/"+node;
+            const int probe=::open(QFile::encodeName(path).constData(),O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+            if(probe<0)continue;
+            v4l2_capability cap{};
+            const bool loopback=ioctl(probe,VIDIOC_QUERYCAP,&cap)==0 &&
+                QByteArray(reinterpret_cast<const char*>(cap.driver),int(sizeof cap.driver)).split('\0').first()=="v4l2 loopback";
+            ::close(probe);
+            if(loopback)return path;
+        }
+        return {};
+    }
     void closeDevice(){if(fd>=0) ::close(fd); fd=-1;}
     bool openDevice(const QString &path) {
         closeDevice();
@@ -321,7 +338,12 @@ class Window : public QWidget {
             }
         }
 #ifdef Q_OS_LINUX
-        if((modes&2)&&!videoNode->text().isEmpty()&&!virtualCamera.openDevice(videoNode->text()))return false;
+        if((modes&2)&&!videoNode->text().trimmed().isEmpty()){
+            if(!virtualCamera.openDevice(videoNode->text().trimmed())){
+                mediaError="Cannot open virtual camera "+videoNode->text().trimmed()+"; check v4l2loopback, permissions and other producers";
+                return false;
+            }
+        }
 #endif
 #ifdef Q_OS_WIN
         if((modes&2)&&!softcamPath->text().trimmed().isEmpty()&&!windowsCamera.start(softcamPath->text().trimmed())){mediaError=windowsCamera.error();return false;}
@@ -350,7 +372,7 @@ class Window : public QWidget {
         windowsCamera.push(oriented);
 #endif
 #ifdef Q_OS_LINUX
-        if(!videoNode->text().isEmpty()&&!virtualCamera.push(oriented))disconnectClient();
+        if(!videoNode->text().trimmed().isEmpty()&&!virtualCamera.push(oriented)){disconnectClient();updateStatus("Virtual camera write failed");}
 #endif
     }
     void handle(quint8 type,const QByteArray &data){
@@ -571,7 +593,19 @@ public:
         });
         mediaInfo->setWordWrap(true);routing->addRow(mediaInfo);
 #ifdef Q_OS_LINUX
-        videoNode->setPlaceholderText("/dev/video10 (optional)");routing->addRow("v4l2loopback device",videoNode);
+        videoNode->setPlaceholderText("Empty = preview only");
+        const auto detected=VirtualCamera::findCamRelayDevice();
+        videoNode->setText(QSettings().value("camera/linuxDevice",detected).toString());
+        auto *detectCamera=new QPushButton("Detect CamRelay webcam");
+        auto *cameraStatus=label(detected.isEmpty()?"No accessible CamRelay virtual webcam found. Run the Arch installer or configure v4l2loopback.":"Detected "+detected,"muted");
+        routing->addRow("System webcam device",videoNode);routing->addRow(detectCamera);routing->addRow(cameraStatus);
+        connect(videoNode,&QLineEdit::editingFinished,this,[this]{QSettings().setValue("camera/linuxDevice",videoNode->text().trimmed());});
+        connect(detectCamera,&QPushButton::clicked,this,[this,cameraStatus]{
+            if(listener.isListening()){cameraStatus->setText("Stop listening before changing the webcam device.");return;}
+            const auto path=VirtualCamera::findCamRelayDevice();
+            if(path.isEmpty()){cameraStatus->setText("No accessible CamRelay loopback device. Check driver and permissions.");return;}
+            videoNode->setText(path);QSettings().setValue("camera/linuxDevice",path);cameraStatus->setText("Detected "+path);
+        });
 #endif
         auto *shell=new QHBoxLayout;shell->setSpacing(16);
         auto *navigation=new QFrame;role(navigation,"card");navigation->setFixedWidth(158);
