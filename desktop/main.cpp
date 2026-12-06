@@ -618,7 +618,15 @@ public:
             nav->addWidget(b);connect(b,&QPushButton::clicked,pages,[pages,index]{pages->setCurrentIndex(index);});return b;
         };
         auto *home=navButton("Overview",0);navButton("Media devices",1);navButton("Security",2);home->setChecked(true);
-        nav->addStretch();nav->addWidget(label("LOCAL NETWORK\nNo cloud account","muted"));
+        nav->addStretch();
+        auto *developer=new QPushButton("About CamRelay");role(developer,"nav");
+        nav->addWidget(developer);
+        connect(developer,&QPushButton::clicked,this,[this]{
+            QMessageBox dialog(this);dialog.setWindowTitle("About CamRelay");dialog.setTextFormat(Qt::RichText);
+            dialog.setText("CamRelay<br>Native local media relay<br><br>Developer: Anshul Chauhan<br><a href='https://github.com/Anshul-sys32'>GitHub · Anshul-sys32</a>");
+            dialog.setTextInteractionFlags(Qt::TextBrowserInteraction);dialog.setStandardButtons(QMessageBox::Close);dialog.exec();
+        });
+        nav->addWidget(label("LOCAL NETWORK\nNo cloud account","muted"));
         shell->addWidget(navigation);
         auto card=[&](QLayout *content){auto *w=new QFrame;role(w,"card");w->setLayout(content);return w;};
         auto scrollPage=[&](QWidget *page){auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(page);return scroll;};
