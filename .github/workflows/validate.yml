@@ -14,7 +14,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Arch installer shell syntax
+      - name: Validate Linux installer syntax and read-only preflight
         if: runner.os == 'Linux'
         run: |
           bash -n install.sh
@@ -22,6 +22,9 @@ jobs:
           test -s /tmp/camrelay-camera-helper.sh
           bash -n /tmp/camrelay-camera-helper.sh
           bash install.sh --help
+          bash install.sh --desktop-only --check
+          if bash install.sh --desktop-only --camera-only --check; then exit 1; fi
+          if bash install.sh --desktop-only --persist-camera --check; then exit 1; fi
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0
       - uses: jurplel/install-qt-action@v4
