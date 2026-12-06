@@ -125,7 +125,61 @@ class Window : public QWidget {
     QTimer heartbeat, pump;
     QSystemTrayIcon tray;
     QMenu trayMenu;
-    QLabel *status=new QLabel("Stopped"), *preview=new QLabel("Camera preview");
+    QLabel *status=new QLabel("Stopped"), *preview=new QLabel("Camera is idle\nConnect your phone and enable camera");
+    QLabel *connectionBadge=new QLabel("Offline");
+    QLabel *micState=new QLabel("Off"),*camState=new QLabel("Off"),*speakerState=new QLabel("Off");
+    bool darkTheme=true;
+    static void role(QWidget *w,const char *name){w->setProperty("role",name);}
+    static void refreshStyle(QWidget *w){w->style()->unpolish(w);w->style()->polish(w);w->update();}
+    void applyTheme(){
+        const QString bg=darkTheme?"#101419":"#F4F6F9",surface=darkTheme?"#171D25":"#FFFFFF",
+            raised=darkTheme?"#202833":"#E9EEF4",line=darkTheme?"#303B49":"#D8E0EA",
+            fg=darkTheme?"#EAF0F7":"#172535",muted=darkTheme?"#A0AEC0":"#526477",
+            accent=darkTheme?"#91E4D1":"#087F73",accentText=darkTheme?"#102B25":"#FFFFFF",
+            danger=darkTheme?"#FFA8A8":"#A62336", hover=darkTheme?"#2C3845":"#DDE7EF";
+        QPalette p;
+        p.setColor(QPalette::Window,bg);p.setColor(QPalette::WindowText,fg);
+        p.setColor(QPalette::Base,surface);p.setColor(QPalette::AlternateBase,raised);
+        p.setColor(QPalette::Text,fg);p.setColor(QPalette::Button,raised);p.setColor(QPalette::ButtonText,fg);
+        p.setColor(QPalette::Highlight,accent);p.setColor(QPalette::HighlightedText,accentText);
+        p.setColor(QPalette::PlaceholderText,muted);p.setColor(QPalette::Disabled,QPalette::Text,muted);
+        p.setColor(QPalette::Disabled,QPalette::ButtonText,muted);
+        QApplication::setPalette(p);
+        setStyleSheet(QString(R"(
+            QWidget { color: %5; font-size: 14px; }
+            QWidget#root, QScrollArea, QScrollArea > QWidget > QWidget { background: %1; }
+            QFrame[role="card"] { background: %2; border: 1px solid %4; border-radius: 14px; }
+            QLabel[role="title"] { font-size: 28px; font-weight: 700; }
+            QLabel[role="heading"] { font-size: 18px; font-weight: 700; }
+            QLabel[role="muted"] { color: %6; font-size: 13px; }
+            QLabel[role="status"] { color: %6; font-size: 13px; padding: 3px; }
+            QLabel[role="chip"] { background: %3; color: %6; border: 1px solid %4; border-radius: 9px; padding: 5px 10px; font-weight: 600; }
+            QLabel[role="chip"][live="true"] { color: %7; border-color: %7; }
+            QLabel#preview { background: #0C1118; color: #A9B7C7; border-radius: 10px; font-size: 14px; }
+            QPushButton { background: %3; color: %5; border: 1px solid %4; border-radius: 9px; padding: 9px 14px; min-height: 20px; font-weight: 600; }
+            QPushButton:hover { background: %10; }
+            QPushButton:pressed { border-color: %7; }
+            QPushButton:disabled { color: %6; background: %1; border-color: %4; }
+            QPushButton[role="primary"]:enabled { background: %7; color: %8; border-color: %7; }
+            QPushButton[role="primary"]:hover { border-color: %5; }
+            QPushButton[role="danger"]:enabled { color: %9; border-color: %9; background: %2; }
+            QPushButton[role="nav"] { background: transparent; border-color: transparent; color: %6; text-align: left; }
+            QPushButton[role="nav"]:checked { background: %3; color: %5; border-color: %4; }
+            QPushButton[role="nav"]:hover { background: %3; }
+            QLineEdit, QComboBox { background: %1; border: 1px solid %4; border-radius: 8px; padding: 9px; min-height: 20px; selection-background-color: %7; selection-color: %8; }
+            QLineEdit:focus, QComboBox:focus, QPushButton:focus { border-color: %7; }
+            QLineEdit:disabled, QComboBox:disabled { color: %6; }
+            QComboBox QAbstractItemView { background: %2; color: %5; selection-background-color: %3; selection-color: %5; }
+            QCheckBox { spacing: 9px; padding: 5px 0; }
+            QScrollBar:vertical { background: transparent; width: 9px; margin: 2px; }
+            QScrollBar::handle:vertical { background: %4; border-radius: 3px; min-height: 32px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+            QMenu { background: %2; border: 1px solid %4; padding: 5px; }
+            QMenu::item { padding: 8px 18px; }
+            QMenu::item:selected { background: %3; }
+        )").arg(bg,surface,raised,line,fg,muted,accent,accentText,danger).arg(hover));
+    }
     QLineEdit *certificate=new QLineEdit, *privateKey=new QLineEdit;
     QLineEdit *pin=new QLineEdit, *pairToken=new QLineEdit;
     QLineEdit *videoNode=new QLineEdit;
@@ -152,7 +206,14 @@ class Window : public QWidget {
     void updateTrust(){trustStatus->setText(rememberedHash.isEmpty()?"No remembered phone":"One phone remembered");forget->setEnabled(!rememberedHash.isEmpty());}
     void closeQr(){if(qrDialog)qrDialog->close();}
     void renewToken(){token=randomToken();pairToken->setText(QString::fromLatin1(token));}
-    void updateStatus(const QString &s){status->setText(s);tray.setToolTip("CamRelay: "+s);}
+    void updateStatus(const QString &s){
+        status->setText(s);tray.setToolTip("CamRelay: "+s);
+        connectionBadge->setText(authenticated?"Connected":listener.isListening()?"Listening":"Offline");
+        connectionBadge->setProperty("live",authenticated||listener.isListening());refreshStyle(connectionBadge);
+        const QList<QPair<QLabel*,int>> labels={{micState,1},{camState,2},{speakerState,4}};
+        for(const auto &entry:labels){bool on=authenticated&&(modes&entry.second);entry.first->setText(on?"Active":"Off");
+            entry.first->setProperty("live",on);refreshStyle(entry.first);}
+    }
     void send(quint8 type,const QByteArray &data={}){
         if(!client||!client->isEncrypted())return;
         if(type==4&&client->bytesToWrite()>=19200)return; // Drop stale speaker audio under backpressure.
@@ -172,7 +233,7 @@ class Window : public QWidget {
 #ifdef Q_OS_LINUX
         virtualCamera.closeDevice();
 #endif
-        preview->clear();preview->setText("Camera preview");
+        preview->clear();preview->setText("Camera is idle\nConnect your phone and enable camera");
         mediaInfo->clear();
     }
     void disconnectClient(){
@@ -386,12 +447,21 @@ protected:
     }
 public:
     Window(){
-        setWindowTitle("CamRelay");resize(780,760);setMinimumSize(480,540);
-        auto *layout=new QVBoxLayout(this);layout->setContentsMargins(20,18,20,18);layout->setSpacing(12);
-        auto *title=new QLabel("CamRelay");QFont heading=title->font();heading.setPointSize(24);heading.setBold(true);title->setFont(heading);
-        auto *subtitle=new QLabel("Local media relay  •  Android to desktop");layout->addWidget(title);layout->addWidget(subtitle);
+        setWindowTitle("CamRelay");setObjectName("root");resize(1080,740);setMinimumSize(680,580);
+        auto *layout=new QVBoxLayout(this);layout->setContentsMargins(22,20,22,20);layout->setSpacing(16);
+        auto label=[](const QString &text,const char *kind){auto *l=new QLabel(text);role(l,kind);l->setWordWrap(true);l->setTextFormat(Qt::PlainText);return l;};
+        auto *header=new QHBoxLayout;
+        auto *brand=new QVBoxLayout;brand->setSpacing(2);
+        brand->addWidget(label("CamRelay","title"));brand->addWidget(label("Your devices, connected locally.","muted"));
+        header->addLayout(brand);header->addStretch();
+        role(connectionBadge,"chip");header->addWidget(connectionBadge,0,Qt::AlignVCenter);
+        auto *themeButton=new QPushButton;darkTheme=QSettings().value("appearance/dark",true).toBool();
+        auto themeText=[this,themeButton]{themeButton->setText(darkTheme?"Light mode":"Dark mode");};
+        themeText();header->addWidget(themeButton,0,Qt::AlignVCenter);
+        connect(themeButton,&QPushButton::clicked,this,[this,themeText]{darkTheme=!darkTheme;QSettings().setValue("appearance/dark",darkTheme);themeText();applyTheme();});
+        layout->addLayout(header);
         auto *form=new QFormLayout;auto *routing=new QFormLayout;auto *security=new QFormLayout;
-        for(auto *panel:{form,routing,security}){panel->setRowWrapPolicy(QFormLayout::WrapLongRows);panel->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);panel->setSpacing(12);panel->setContentsMargins(16,16,16,16);}
+        for(auto *panel:{form,routing,security}){panel->setRowWrapPolicy(QFormLayout::WrapAllRows);panel->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);panel->setSpacing(9);panel->setContentsMargins(16,16,16,16);}
         const auto identity=localIdentity(false);
         certificate->setText(identity.ok()?identity.certificate:QString("cert.pem"));
         privateKey->setText(identity.ok()?identity.key:QString("key.pem"));
@@ -413,14 +483,16 @@ public:
         outputs->setCurrentIndex(outputDevices.indexOf(QMediaDevices::defaultAudioOutput()));
         inputs->setCurrentIndex(inputDevices.indexOf(QMediaDevices::defaultAudioInput()));
         QStringList addresses;for(auto a:QNetworkInterface::allAddresses())if(a.protocol()==QAbstractSocket::IPv4Protocol&&!a.isLoopback())addresses<<a.toString();
-        form->addRow("PC IPv4 addresses",new QLabel(addresses.join(", ")));
+        form->addRow(label("Pair a phone","heading"));form->addRow(label("Start listening, then scan the QR code in the Android app.","muted"));
+        form->addRow("PC addresses",label(addresses.isEmpty()?"No LAN address":addresses.join(", "),"muted"));
         nearbyPhones->setTextFormat(Qt::PlainText);nearbyPhones->setWordWrap(true);
-        form->addRow("Nearby phones (unverified)",nearbyPhones);
+        form->addRow("Nearby phones · unverified",nearbyPhones);
         discovery.changed=[this](const QString &text){nearbyPhones->setText(text);};
         discovery.busy=[this]{return client!=nullptr;};
         rememberedHash=QSettings().value("pairing/phoneHash").toByteArray();if(rememberedHash.size()!=32)rememberedHash.clear();
         rememberPhone->setChecked(true);updateTrust();showQr->setEnabled(false);
-        form->addRow(rememberPhone);form->addRow(trustStatus,forget);form->addRow(showQr);
+        form->addRow(showQr);form->addRow(generateIdentity);
+        form->addRow(rememberPhone);form->addRow(trustStatus,forget);
         connect(forget,&QPushButton::clicked,this,[this]{
             if(QMessageBox::question(this,"Forget phone","Revoke saved access and disconnect any current phone?")!=QMessageBox::Yes)return;
             QSettings settings;settings.remove("pairing/phoneHash");settings.sync();
@@ -439,9 +511,10 @@ public:
             try{qrDialog=showPairingQr(this,ip,pin->text(),QString::fromLatin1(token));}
             catch(const std::exception &){QMessageBox::warning(this,"CamRelay","Unable to generate QR code.");}
         });
-        form->addRow(generateIdentity);
+        security->addRow(label("Connection credentials","heading"));security->addRow(label("Only share credentials directly with your own phone.","muted"));
         security->addRow("TLS certificate",certificate);security->addRow("RSA private key",privateKey);
         security->addRow("SHA-256 certificate pin",pin);security->addRow("Pairing token",pairToken);security->addRow(reveal);
+        routing->addRow(label("Audio and camera routing","heading"));routing->addRow(label("Choose the devices to use before starting the listener.","muted"));
         routing->addRow("Phone mic output",outputs);routing->addRow("PC audio input",inputs);routing->addRow(allowSpeaker);
 #ifdef Q_OS_WIN
         routing->addRow(systemAudio);systemAudio->setChecked(true);
@@ -468,21 +541,50 @@ public:
 #ifdef Q_OS_LINUX
         videoNode->setPlaceholderText("/dev/video10 (optional)");routing->addRow("v4l2loopback device",videoNode);
 #endif
-        auto *tabs=new QTabWidget;
-        auto tab=[tabs](QFormLayout *panel,const QString &name){
-            auto *page=new QWidget;page->setLayout(panel);
-            auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(page);
-            tabs->addTab(scroll,name);
+        auto *shell=new QHBoxLayout;shell->setSpacing(16);
+        auto *navigation=new QFrame;role(navigation,"card");navigation->setFixedWidth(158);
+        auto *nav=new QVBoxLayout(navigation);nav->setContentsMargins(10,12,10,12);nav->setSpacing(5);
+        nav->addWidget(label("WORKSPACE","muted"));
+        auto *pages=new QStackedWidget;
+        auto *group=new QButtonGroup(this);group->setExclusive(true);
+        auto navButton=[&](const QString &name,int index){
+            auto *b=new QPushButton(name);role(b,"nav");b->setCheckable(true);group->addButton(b,index);
+            nav->addWidget(b);connect(b,&QPushButton::clicked,pages,[pages,index]{pages->setCurrentIndex(index);});return b;
         };
-        tab(form,"Connect");tab(routing,"Media devices");tab(security,"Advanced security");
-        layout->addWidget(tabs,2);
-        auto *actions=new QHBoxLayout;actions->addWidget(startButton,1);actions->addWidget(stopButton,1);
-        layout->addLayout(actions);status->setWordWrap(true);status->setTextFormat(Qt::PlainText);
-        QFont statusFont=status->font();statusFont.setBold(true);status->setFont(statusFont);layout->addWidget(status);
-        auto *previewGroup=new QGroupBox("Live camera preview");auto *previewLayout=new QVBoxLayout(previewGroup);
-        preview->setMinimumSize(240,160);preview->setAlignment(Qt::AlignCenter);
-        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);previewLayout->addWidget(preview);layout->addWidget(previewGroup,2);
-        setStyleSheet("QPushButton { padding: 8px 12px; } QLineEdit, QComboBox { min-height: 28px; } QTabBar::tab { padding: 9px 14px; }");
+        auto *home=navButton("Overview",0);navButton("Media devices",1);navButton("Security",2);home->setChecked(true);
+        nav->addStretch();nav->addWidget(label("LOCAL NETWORK\nNo cloud account","muted"));
+        shell->addWidget(navigation);
+        auto card=[&](QLayout *content){auto *w=new QFrame;role(w,"card");w->setLayout(content);return w;};
+        auto scrollPage=[&](QWidget *page){auto *scroll=new QScrollArea;scroll->setWidgetResizable(true);scroll->setFrameShape(QFrame::NoFrame);scroll->setWidget(page);return scroll;};
+        auto *dashboard=new QWidget;auto *dash=new QVBoxLayout(dashboard);dash->setContentsMargins(0,0,0,0);dash->setSpacing(12);
+        auto *mediaRow=new QHBoxLayout;mediaRow->setSpacing(10);
+        auto modeCard=[&](const QString &name,const QString &desc,QLabel *state){
+            auto *col=new QVBoxLayout;col->setContentsMargins(14,12,14,12);col->setSpacing(6);
+            col->addWidget(label(name,"heading"));col->addWidget(label(desc,"muted"));role(state,"chip");col->addWidget(state,0,Qt::AlignLeft);
+            mediaRow->addWidget(card(col),1);
+        };
+        modeCard("Microphone","Phone → PC",micState);modeCard("Camera","Phone → PC",camState);modeCard("Speaker","PC → phone",speakerState);
+        dash->addLayout(mediaRow);
+        auto *mainRow=new QHBoxLayout;mainRow->setSpacing(12);
+        auto *viewLayout=new QVBoxLayout;viewLayout->setContentsMargins(14,14,14,14);viewLayout->setSpacing(10);
+        viewLayout->addWidget(label("Live preview","heading"));
+        preview->setObjectName("preview");preview->setMinimumSize(220,220);preview->setAlignment(Qt::AlignCenter);
+        preview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Expanding);viewLayout->addWidget(preview,1);
+        viewLayout->addWidget(label("Camera output continues when the window is hidden.","muted"));
+        mainRow->addWidget(card(viewLayout),3);
+        auto *connection=card(form);mainRow->addWidget(connection,2);
+        dash->addLayout(mainRow,1);
+        pages->addWidget(scrollPage(dashboard));
+        for(auto *panel:{routing,security}){
+            auto *settingsPage=new QWidget;auto *column=new QVBoxLayout(settingsPage);column->setContentsMargins(0,0,0,0);
+            column->addWidget(card(panel));column->addStretch();pages->addWidget(scrollPage(settingsPage));
+        }
+        shell->addWidget(pages,1);layout->addLayout(shell,1);
+        auto *footer=new QHBoxLayout;footer->setSpacing(10);role(status,"status");
+        status->setWordWrap(true);status->setTextFormat(Qt::PlainText);footer->addWidget(status,1);
+        role(startButton,"primary");role(stopButton,"danger");stopButton->setText("Stop");
+        footer->addWidget(stopButton);footer->addWidget(startButton);layout->addLayout(footer);
+        applyTheme();
         startButton->setDefault(true);
         stopButton->setEnabled(false);
         listener.accept=[this](qintptr fd){accept(fd);};
@@ -517,4 +619,4 @@ public:
     }
     ~Window() override {stopAll();}
 };
-int main(int argc,char **argv){QApplication app(argc,argv);app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}
+int main(int argc,char **argv){QApplication app(argc,argv);app.setStyle("Fusion");app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");Window window;window.show();return app.exec();}
