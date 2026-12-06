@@ -1,0 +1,21 @@
+# ninja log v5
+0	18	1796538586733276305	opus-populate-prefix/src/opus-populate-stamp/opus-populate-mkdir	c3349f1fc5e89aa5
+0	18	1796538586733276305	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-mkdir	c3349f1fc5e89aa5
+18	5345	1796538592060860566	opus-populate-prefix/src/opus-populate-stamp/opus-populate-download	199bcc818f0d487a
+18	5345	1796538592060860566	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-download	199bcc818f0d487a
+5345	5363	0	opus-populate-prefix/src/opus-populate-stamp/opus-populate-update	db4ea8cd4102c744
+5345	5363	0	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-update	db4ea8cd4102c744
+5363	5368	1796538592079942916	opus-populate-prefix/src/opus-populate-stamp/opus-populate-patch	d5da676b67912122
+5363	5368	1796538592079942916	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-patch	d5da676b67912122
+5368	5373	1796538592086609583	opus-populate-prefix/src/opus-populate-stamp/opus-populate-configure	21b92f174d0aa9d2
+5368	5373	1796538592086609583	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-configure	21b92f174d0aa9d2
+5373	5379	1796538592093276250	opus-populate-prefix/src/opus-populate-stamp/opus-populate-build	c0daeb83289fcf15
+5373	5379	1796538592093276250	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-build	c0daeb83289fcf15
+5379	5383	1796538592096609583	opus-populate-prefix/src/opus-populate-stamp/opus-populate-install	30ba95588b038ab4
+5379	5383	1796538592096609583	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-install	30ba95588b038ab4
+5383	5388	1796538592099942916	opus-populate-prefix/src/opus-populate-stamp/opus-populate-test	4321d7684706a603
+5383	5388	1796538592099942916	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-test	4321d7684706a603
+5388	5394	1796538592106609583	CMakeFiles/opus-populate-complete	b60deb419975f528
+5388	5394	1796538592106609583	opus-populate-prefix/src/opus-populate-stamp/opus-populate-done	b60deb419975f528
+5388	5394	1796538592106609583	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/CMakeFiles/opus-populate-complete	b60deb419975f528
+5388	5394	1796538592106609583	/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/arm64-v8a/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-done	b60deb419975f528

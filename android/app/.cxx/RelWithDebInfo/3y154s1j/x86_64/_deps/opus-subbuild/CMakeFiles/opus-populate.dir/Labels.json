@@ -1,0 +1,46 @@
+{
+	"sources" : 
+	[
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/CMakeFiles/opus-populate"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/CMakeFiles/opus-populate.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/CMakeFiles/opus-populate-complete.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-build.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-configure.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-download.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-install.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-mkdir.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-patch.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-test.rule"
+		},
+		{
+			"file" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/RelWithDebInfo/3y154s1j/x86_64/_deps/opus-subbuild/opus-populate-prefix/src/opus-populate-stamp/opus-populate-update.rule"
+		}
+	],
+	"target" : 
+	{
+		"labels" : 
+		[
+			"opus-populate"
+		],
+		"name" : "opus-populate"
+	}
+}

@@ -1,0 +1,2 @@
+/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/armeabi-v7a/_deps/opus-src/CMakeLists.txt
+/home/fameless/Documents/projs/CamRelay/android/app/src/main/cpp/CMakeLists.txt

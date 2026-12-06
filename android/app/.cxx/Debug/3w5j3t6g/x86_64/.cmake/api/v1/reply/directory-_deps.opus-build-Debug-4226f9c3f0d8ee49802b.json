@@ -1,0 +1,116 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 602,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 620,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 628,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 646,
+				"parent" : 0
+			}
+		]
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"_deps/opus-build/libopus.a"
+			],
+			"targetId" : "opus::@36a7f2979fa5c8bed281",
+			"targetIndex" : 1,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include/opus",
+			"paths" : 
+			[
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/include/opus.h",
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/include/opus_defines.h",
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/include/opus_multistream.h",
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/include/opus_projection.h",
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/include/opus_types.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "lib/pkgconfig",
+			"paths" : 
+			[
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-build/opus.pc"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/Opus",
+			"exportName" : "OpusTargets",
+			"exportTargets" : 
+			[
+				{
+					"id" : "opus::@36a7f2979fa5c8bed281",
+					"index" : 1
+				}
+			],
+			"paths" : 
+			[
+				"_deps/opus-build/CMakeFiles/Export/lib/cmake/Opus/OpusTargets.cmake"
+			],
+			"type" : "export"
+		},
+		{
+			"backtrace" : 4,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/Opus",
+			"paths" : 
+			[
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-build/OpusConfig.cmake",
+				"/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-build/OpusConfigVersion.cmake"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "_deps/opus-build",
+		"source" : "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src"
+	}
+}

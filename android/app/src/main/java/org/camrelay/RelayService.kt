@@ -217,7 +217,13 @@ class RelayService : Service() {
                     if(remember&&remembered&&!PairingStore.save(this,Pairing(host,pin,credential)))
                         throw PairingFailure("Could not save pairing securely; forget phone on PC and retry")
                     if(!running.get())return
-                    synchronized(writeLock){if(!running.get())return;connectionId++;mediaQueue.clear();output=out}
+                    val connectedForWriting=synchronized(writeLock){
+                        if(!running.get())false else {
+                            connectionId++;mediaQueue.clear();output=out
+                            true
+                        }
+                    }
+                    if(!connectedForWriting)return
                     if(!mediaStarted){
                         startMedia(selectedModes,selectedFront)
                         mediaStarted=true

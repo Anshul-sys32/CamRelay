@@ -1,0 +1,47 @@
+{
+  "buildFiles": [
+    "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-src/CMakeLists.txt",
+    "/home/fameless/Documents/projs/CamRelay/android/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/home/fameless/Android/Sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/home/fameless/Android/Sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "camrelay_codec::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "camrelay_codec",
+      "output": "/home/fameless/Documents/projs/CamRelay/android/app/build/intermediates/cxx/Debug/3w5j3t6g/obj/x86_64/libcamrelay_codec.so",
+      "runtimeFiles": []
+    },
+    "opus::@36a7f2979fa5c8bed281": {
+      "toolchain": "toolchain",
+      "abi": "x86_64",
+      "artifactName": "opus",
+      "output": "/home/fameless/Documents/projs/CamRelay/android/app/.cxx/Debug/3w5j3t6g/x86_64/_deps/opus-build/libopus.a"
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "/home/fameless/Android/Sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang.lld",
+      "cppCompilerExecutable": "/home/fameless/Android/Sdk/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++.lld"
+    }
+  },
+  "cFileExtensions": [
+    "c"
+  ],
+  "cppFileExtensions": [
+    "cpp"
+  ]
+}
