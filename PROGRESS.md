@@ -53,3 +53,9 @@ DirectShow integration commit 9cb2e7e: all three builds passed (47385889745). Qu
 
 - [x] Experimental Android hardware MediaCodec H.264 and desktop OpenH264 decoder integration source, IDR-aware bounded queue and Annex B tests.
 - [ ] Confirm new codec builds, hardware bitstreams, frame rotation, decode recovery, license review; WebRTC migration remains open.
+
+## Native interface and QR scanner redesign (2026-12-06)
+
+- Desktop dashboard/sidebar, media states, preview and persistent light/dark theme implemented in 7f0e193; Windows/Linux CI jobs passed (47622705435).
+- Android dashboard, media switches, separate settings, fixed connection controls and native Camera2 QR scanner implemented in 5de7dd2. Removed old ZXing CaptureActivity dependency; retained ZXing core for decoding. Scanner permissions, camera errors and manual fallback handled. Original reported scanner crash has no Logcat trace; root cause and physical-device fix not yet verified.
+- CI JDK override in cdce25a preserves local Gradle settings from 336824e. Combined build and physical-device tests pending.
