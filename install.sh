@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 camera_only=0
+desktop_only=0
 persist=0
+check_only=0
 for arg in "$@"; do
     case "$arg" in
         --camera-only) camera_only=1 ;;
+        --desktop-only) desktop_only=1 ;;
+        --check) check_only=1 ;;
         --persist-camera) persist=1 ;;
         -h|--help)
-            printf '%s\n' 'Usage: bash install.sh [--camera-only] [--persist-camera]' \
+            printf '%s\n' 'Usage: bash install.sh [--camera-only | --desktop-only] [--persist-camera] [--check]' \
                 'Default: install desktop app, build dependencies and virtual webcam.' \
                 '--camera-only: install/configure only the virtual webcam.' \
+                '--desktop-only: install app without a kernel module or virtual webcam.' \
+                '--check: report detected kernel, module and package plan without modifying anything.' \
                 '--persist-camera: recreate the virtual webcam at boot using systemd.'
             exit 0 ;;
         *) printf 'Unknown option: %s\n' "$arg" >&2; exit 1 ;;
@@ -17,49 +23,166 @@ for arg in "$@"; do
 done
 die(){ printf 'CamRelay: %s\n' "$*" >&2; exit 1; }
 log(){ printf '\n==> %s\n' "$*"; }
-[[ $EUID -ne 0 ]] || die 'Run as your regular desktop user, not root. sudo is invoked only as needed.'
-command -v pacman >/dev/null || die 'This installer supports Arch-based distributions with pacman.'
-command -v sudo >/dev/null || die 'sudo is required.'
+(( !(camera_only && desktop_only) )) || die 'Choose either --camera-only or --desktop-only.'
+(( !(desktop_only && persist) )) || die '--persist-camera requires webcam setup.'
+[[ "$(uname -s)" == Linux ]] || die 'This installer is for Linux.'
 kernel="$(uname -r)"
-pkgbase_file="/usr/lib/modules/$kernel/pkgbase"
-[[ -r "$pkgbase_file" ]] || die "Running kernel $kernel has no installed module metadata. Reboot into the installed kernel and retry."
-read -r pkgbase < "$pkgbase_file"
-[[ "$pkgbase" =~ ^[a-zA-Z0-9@._+-]+$ ]] || die 'Cannot safely identify the running kernel package.'
-headers="$pkgbase-headers"
-log "Running kernel: $kernel; headers package: $headers"
-# A newly installed kernel/header pair may not match the currently booted kernel.
-# Detect that before installing anything or invoking DKMS.
-if [[ ! -d "/usr/lib/modules/$kernel/build" ]] && pacman -Q "$headers" >/dev/null 2>&1; then
-    printf 'Installed headers: %s\n' "$(pacman -Q "$headers")" >&2
-    printf 'Running kernel: %s\n' "$kernel" >&2
-    die 'Installed headers do not match the running kernel. Reboot into the installed kernel and retry.'
-fi
-if ! pacman -Si "$headers" >/dev/null 2>&1 && ! pacman -Q "$headers" >/dev/null 2>&1; then
-    die "Cannot find $headers in configured repositories. Install matching headers for this kernel first."
-fi
-packages=("$headers" dkms v4l2loopback-dkms v4l2loopback-utils v4l-utils)
-if (( ! camera_only )); then
-    packages+=(base-devel cmake ninja git qt6-base qt6-multimedia openssl)
-fi
-# --needed alone still upgrades installed targets when newer versions exist.
-# Only request missing packages; do not request upgrades to installed libraries.
-missing=()
-for package in "${packages[@]}"; do
-    if ! pacman -Q "$package" >/dev/null 2>&1; then missing+=("$package"); fi
-done
-if (( ${#missing[@]} )); then
-    log 'Installing missing dependencies (review the pacman transaction before approving)'
-    printf 'Missing: %s\n' "${missing[*]}"
-    printf '%s\n' 'No package database refresh or full system upgrade is performed.' \
-        'Arch does not support partial upgrades. If dependencies conflict, stop and perform a normal system update.'
-    if ! sudo pacman -S --needed "${missing[@]}"; then
-        die 'Dependency installation failed. Do not force dependencies or replace OpenSSL manually. Update the system using your distribution-supported full upgrade procedure, reboot if necessary, and retry.'
+# os-release is a system-maintained shell-compatible file. Package-manager checks
+# are used as a fallback for derivatives, never to mix package managers.
+ID=unknown ID_LIKE=
+if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
+case " $ID $ID_LIKE " in
+    *" arch "*|*" garuda "*|*" manjaro "*|*" endeavouros "*) family=arch; manager=pacman ;;
+    *" ubuntu "*|*" debian "*|*" linuxmint "*|*" pop "*) family=debian; manager=apt-get ;;
+    *" opensuse "*|*" suse "*|*" opensuse-tumbleweed "*|*" opensuse-leap "*) family=suse; manager=zypper ;;
+    *" fedora "*|*" rhel "*) family=fedora; manager=dnf ;;
+    *) family=manual; manager=none ;;
+esac
+# A distribution can expose an immutable host and a mutable container; do not
+# attempt package or driver installation on immutable rpm-ostree hosts.
+if [[ -e /run/ostree-booted ]]; then family=manual; manager=none; fi
+log "Distribution: $ID ($family); kernel: $kernel; architecture: $(uname -m)"
+if command -v mokutil >/dev/null; then mokutil --sb-state 2>/dev/null || true; fi
+module_ready(){
+    [[ -d /sys/module/v4l2loopback ]] ||
+        { command -v modinfo >/dev/null && modinfo -k "$kernel" v4l2loopback >/dev/null 2>&1; }
+}
+headers_ready(){
+    local tree="/lib/modules/$kernel/build"
+    [[ -d "$tree" && -f "$tree/Makefile" ]] || return 1
+    if [[ -r "$tree/include/config/kernel.release" ]]; then
+        [[ "$(cat "$tree/include/config/kernel.release")" == "$kernel" ]] || return 1
     fi
-else
-    log 'All required packages are already installed; skipping pacman'
+}
+installed(){
+    case "$family" in
+        arch) pacman -Q "$1" >/dev/null 2>&1 ;;
+        debian) [[ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null || true)" == installed ]] ;;
+        fedora|suse) rpm -q "$1" >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+available(){
+    installed "$1" && return 0
+    case "$family" in
+        arch) pacman -Si "$1" >/dev/null 2>&1 ;;
+        debian) apt-cache show "$1" 2>/dev/null | grep -q '^Package:' ;;
+        *) return 0 ;; # DNF/zypper resolve availability in the actual transaction.
+    esac
+}
+install_missing(){
+    local package
+    local missing=()
+    for package in "$@"; do
+        if ! installed "$package"; then missing+=("$package"); fi
+    done
+    if (( ${#missing[@]} == 0 )); then log 'All requested packages already installed'; return 0; fi
+    printf 'Missing packages: %s\n' "${missing[*]}"
+    if (( check_only )); then return 0; fi
+    log 'Review the package transaction before approving. No full system upgrade is requested.'
+    case "$family" in
+        arch) sudo pacman -S --needed "${missing[@]}" ;;
+        debian) sudo apt-get install "${missing[@]}" ;;
+        fedora) sudo dnf install "${missing[@]}" ;;
+        suse) sudo zypper install "${missing[@]}" ;;
+        *) return 1 ;;
+    esac || die 'Package transaction failed. Use your distro-supported update procedure; never force dependencies or upgrade OpenSSL alone.'
+}
+if (( ! check_only )); then
+    [[ $EUID -ne 0 ]] || die 'Run as a regular desktop user, not root.'
+    command -v sudo >/dev/null || die 'sudo is required for system changes.'
 fi
-# Missing headers could have been installed for a newer repository kernel.
-[[ -d "/usr/lib/modules/$kernel/build" ]] || die "Headers do not match $kernel. Reboot into the installed kernel and retry."
+if [[ "$manager" != none ]]; then command -v "$manager" >/dev/null || die "Missing package manager: $manager"; fi
+if (( ! camera_only )); then
+    desktop_packages=()
+    qt_packages=()
+    case "$family" in
+        arch) desktop_packages=(base-devel cmake ninja git openssl); qt_packages=(qt6-base qt6-multimedia qt6-wayland) ;;
+        debian) desktop_packages=(build-essential cmake ninja-build git openssl pkg-config libgl1-mesa-dev); qt_packages=(qt6-base-dev qt6-multimedia-dev qt6-wayland) ;;
+        fedora) desktop_packages=(gcc gcc-c++ make cmake ninja-build git openssl pkgconf-pkg-config); qt_packages=(qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qtwayland) ;;
+        suse) desktop_packages=(gcc gcc-c++ make cmake ninja git openssl pkg-config); qt_packages=(qt6-base-devel qt6-multimedia-devel qt6-wayland) ;;
+        manual) log 'Unknown or immutable distribution: use an existing C++17/CMake/Ninja/Qt installation; no packages will be installed.' ;;
+    esac
+    # A user-provided Qt SDK avoids installing an older distribution Qt.
+    if [[ -z "${CMAKE_PREFIX_PATH:-}" ]]; then desktop_packages+=("${qt_packages[@]}"); fi
+    if [[ "$family" != manual ]]; then install_missing "${desktop_packages[@]}"; fi
+    if (( ! check_only )); then
+        for cmd in git cmake ninja openssl c++; do command -v "$cmd" >/dev/null || die "Missing desktop tool: $cmd"; done
+    fi
+fi
+if (( ! desktop_only )); then
+    log 'Virtual camera preflight'
+    if module_ready; then log "Existing v4l2loopback module for $kernel detected; no headers or DKMS required."
+    else log "No available module for $kernel; matching headers or a distro-provided kernel module are required."
+    fi
+    camera_packages=()
+    if ! command -v v4l2-ctl >/dev/null; then
+        case "$family" in arch|debian|fedora) camera_packages+=(v4l-utils);; suse) camera_packages+=(v4l-utils);; esac
+    fi
+    if ! command -v modprobe >/dev/null || ! command -v modinfo >/dev/null; then
+        [[ "$family" == manual ]] || camera_packages+=(kmod)
+    fi
+    case "$family" in
+        arch|debian|suse)
+            if ! command -v v4l2loopback-ctl >/dev/null; then camera_packages+=(v4l2loopback-utils); fi ;;
+        fedora)
+            if ! command -v v4l2loopback-ctl >/dev/null; then camera_packages+=(v4l2loopback); fi ;;
+    esac
+    if ! module_ready; then
+        case "$family" in
+            arch)
+                if ! headers_ready; then
+                    pkgbase_file="/usr/lib/modules/$kernel/pkgbase"
+                    [[ -r "$pkgbase_file" ]] || die "No metadata for $kernel. Boot the installed kernel or manually provide its matching headers; --desktop-only remains available."
+                    read -r pkgbase < "$pkgbase_file"
+                    [[ "$pkgbase" =~ ^[a-zA-Z0-9@._+-]+$ ]] || die 'Invalid kernel package metadata.'
+                    headers="$pkgbase-headers"
+                    if installed "$headers"; then
+                        printf 'Installed: %s\nRunning: %s\n' "$(pacman -Q "$headers")" "$kernel" >&2
+                        die 'Installed headers do not match the booted kernel. Check bootloader and installed kernels; --desktop-only still works.'
+                    fi
+                    available "$headers" || die "No matching header package candidate: $headers. Custom kernels need their own build tree."
+                    camera_packages+=("$headers")
+                fi
+                camera_packages+=(dkms v4l2loopback-dkms) ;;
+            debian)
+                if ! headers_ready; then
+                    headers="linux-headers-$kernel"
+                    available "$headers" || die "Exact headers $headers unavailable. Boot a supported installed kernel or provide its matching headers."
+                    camera_packages+=("$headers")
+                fi
+                camera_packages+=(dkms v4l2loopback-dkms) ;;
+            fedora)
+                if ! headers_ready; then camera_packages+=("kernel-devel-$kernel"); fi
+                camera_packages+=(akmods akmod-v4l2loopback)
+                log 'Fedora module packages may require an already configured RPM Fusion repository. No repositories will be added.' ;;
+            suse)
+                flavor="${kernel##*-}"
+                [[ "$flavor" =~ ^[a-zA-Z0-9_]+$ ]] || die 'Unrecognized SUSE kernel flavor.'
+                camera_packages+=("v4l2loopback-kmp-$flavor")
+                log 'SUSE uses a matching KMP; no external repositories will be added.' ;;
+            manual)
+                die "No module for $kernel. Install a compatible v4l2loopback module with your distro's tools, then rerun; --desktop-only is available." ;;
+        esac
+    fi
+    if [[ "$family" != manual ]]; then install_missing "${camera_packages[@]}"; fi
+    if (( ! check_only )); then
+        for cmd in modprobe modinfo v4l2-ctl; do command -v "$cmd" >/dev/null || die "Missing webcam tool: $cmd"; done
+        if ! module_ready; then
+            case "$family" in
+                arch|debian)
+                    headers_ready || die "Headers do not match $kernel. Reboot into a matching installed kernel."
+                    sudo dkms autoinstall -k "$kernel" ;;
+                fedora)
+                    headers_ready || die "Kernel-devel does not match $kernel. Reboot or install exact matching development files."
+                    sudo akmods --force --kernels "$kernel" ;;
+            esac
+            sudo depmod -a "$kernel"
+        fi
+        module_ready || die "No usable module for $kernel. Check DKMS/akmods/KMP logs, kernel compatibility and Secure Boot signing."
+    fi
+fi
+if (( check_only )); then log 'Read-only preflight complete; no system changes made.'; exit 0; fi
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 
@@ -69,7 +192,7 @@ if (( ! camera_only )); then
     git -C "$tmp/source" rev-parse --short HEAD
     jobs="$(nproc)"
     if (( jobs > 4 )); then jobs=4; fi
-    cmake -S "$tmp/source" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake -S "$tmp/source" -B "$tmp/build" -G Ninja -DCMAKE_BUILD_TYPE=Release || die "Configure failed. CamRelay requires Qt 6.5+ (Widgets, Network, Multimedia); set CMAKE_PREFIX_PATH to a compatible Qt SDK if your distro provides an older version."
     cmake --build "$tmp/build" --parallel "$jobs"
     ctest --test-dir "$tmp/build" --output-on-failure
     log 'Installing desktop app and launcher for the current user'
@@ -87,18 +210,18 @@ if (( ! camera_only )); then
     printf 'Installed: %s/camrelay\n' "$bin"
 fi
 
-log 'Checking the module for the running kernel'
-[[ -d "/usr/lib/modules/$kernel/build" ]] || die "Headers do not match $kernel. Reboot into the installed kernel and rerun with --camera-only."
-if ! modinfo -k "$kernel" v4l2loopback >/dev/null 2>&1; then
-    sudo dkms autoinstall -k "$kernel"
+if (( desktop_only )); then
+    log 'Desktop installation complete (preview-only; no webcam driver changes)'
+    printf '%s\n' 'Launch from your application menu or ~/.local/bin/camrelay.'
+    exit 0
 fi
-modinfo -k "$kernel" v4l2loopback >/dev/null 2>&1 || die "v4l2loopback not built for $kernel. Check dkms status and reboot if the kernel was updated."
 
 # This helper never unloads the module or removes/reconfigures an existing device.
 cat > "$tmp/camera-setup" <<'HELPER'
 #!/usr/bin/env bash
 set -euo pipefail
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin
+export LC_ALL=C
 find_camrelay(){
     local entry device
     for entry in /sys/class/video4linux/video*; do
@@ -112,21 +235,28 @@ find_camrelay(){
     done
     return 1
 }
-if [[ ! -d /sys/module/v4l2loopback ]]; then
-    modprobe v4l2loopback devices=0
-fi
-udevadm settle
+# Older loopback releases support initial modprobe options even when
+# runtime device creation is unavailable. Never unload an existing module.
+if command -v udevadm >/dev/null; then udevadm settle; fi
 if find_camrelay; then exit 0; fi
 for n in $(seq 10 63); do
     [[ ! -e "/dev/video$n" && ! -e "/sys/class/video4linux/video$n" ]] || continue
-    if v4l2loopback-ctl add -n CamRelay -x 1 "/dev/video$n" >&2; then
-        udevadm settle
-        find_camrelay && exit 0
-        printf 'New webcam could not be verified.\n' >&2; exit 1
+    if [[ ! -d /sys/module/v4l2loopback ]]; then
+        if ! modprobe v4l2loopback video_nr="$n" card_label=CamRelay exclusive_caps=1 >&2; then
+            printf 'Module load failed. Check kernel logs and Secure Boot/module signing.\n' >&2; exit 1
+        fi
+    elif command -v v4l2loopback-ctl >/dev/null; then
+        if ! v4l2loopback-ctl add -n CamRelay -x 1 "/dev/video$n" >&2; then
+            printf 'Dynamic device creation failed; existing webcams have been left untouched. Check loopback utility/module compatibility.\n' >&2; exit 1
+        fi
+    else
+        printf 'Already-loaded module needs a compatible v4l2loopback-ctl to add a device safely.\n' >&2; exit 1
     fi
-    printf 'Could not create /dev/video%s; checking next free device.\n' "$n" >&2
+    if command -v udevadm >/dev/null; then udevadm settle; fi
+    find_camrelay && exit 0
+    printf 'New webcam could not be verified. Check existing module parameters and device permissions.\n' >&2; exit 1
 done
-printf 'No usable virtual webcam could be created. Inspect v4l2loopback and kernel logs.\n' >&2
+printf 'No free video device number from 10 to 63.\n' >&2
 exit 1
 HELPER
 log 'Creating or reusing the CamRelay system webcam'
@@ -135,7 +265,7 @@ device="$(sudo bash "$tmp/camera-setup")"
 printf 'Virtual webcam: %s\n' "$device"
 
 if (( persist )); then
-    command -v systemctl >/dev/null || die 'Persistent setup requires systemd.'
+    [[ -d /run/systemd/system ]] && command -v systemctl >/dev/null || die 'Persistent setup requires running systemd; webcam is already created for this boot.'
     cat > "$tmp/camrelay-camera.service" <<'UNIT'
 [Unit]
 Description=Create CamRelay virtual webcam
