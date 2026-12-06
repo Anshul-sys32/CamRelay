@@ -273,6 +273,12 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s:Editable?){}
         }
         listOf(host,pin,token).forEach{it.addTextChangedListener(watcher)}
+        section(preferences,"About")
+        val about=card(preferences)
+        about.addBlock(label("CamRelay",17f,true))
+        about.addBlock(label("Developed by Anshul Chauhan",13f,false,muted),6)
+        about.addBlock(actionButton("GitHub · Anshul-sys32"){ try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/Anshul-sys32"))) }
+                catch (_: android.content.ActivityNotFoundException) { Toast.makeText(this, "GitHub: https://github.com/Anshul-sys32", Toast.LENGTH_LONG).show() } },10)
         footer=horizontal().apply{setPadding(dp(20),dp(10),dp(20),dp(14));setBackgroundColor(pageColor)}
         start=actionButton("Connect","primary"){requestStart()}
         applyModes=actionButton("Apply modes","primary"){requestModeChange()}.apply{visibility=View.GONE;isEnabled=false}
