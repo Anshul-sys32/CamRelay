@@ -73,7 +73,10 @@ available(){
 install_missing(){
     local package
     local missing=()
+    local -A seen=()
     for package in "$@"; do
+        [[ -z "${seen[$package]+x}" ]] || continue
+        seen[$package]=1
         if ! installed "$package"; then missing+=("$package"); fi
     done
     if (( ${#missing[@]} == 0 )); then log 'All requested packages already installed'; return 0; fi
@@ -93,6 +96,8 @@ if (( ! check_only )); then
     command -v sudo >/dev/null || die 'sudo is required for system changes.'
 fi
 if [[ "$manager" != none ]]; then command -v "$manager" >/dev/null || die "Missing package manager: $manager"; fi
+desktop_packages=()
+camera_packages=()
 if (( ! camera_only )); then
     desktop_packages=()
     qt_packages=()
@@ -105,10 +110,6 @@ if (( ! camera_only )); then
     esac
     # A user-provided Qt SDK avoids installing an older distribution Qt.
     if [[ -z "${CMAKE_PREFIX_PATH:-}" ]]; then desktop_packages+=("${qt_packages[@]}"); fi
-    if [[ "$family" != manual ]]; then install_missing "${desktop_packages[@]}"; fi
-    if (( ! check_only )); then
-        for cmd in git cmake ninja openssl c++; do command -v "$cmd" >/dev/null || die "Missing desktop tool: $cmd"; done
-    fi
 fi
 if (( ! desktop_only )); then
     log 'Virtual camera preflight'
@@ -165,7 +166,15 @@ if (( ! desktop_only )); then
                 die "No module for $kernel. Install a compatible v4l2loopback module with your distro's tools, then rerun; --desktop-only is available." ;;
         esac
     fi
-    if [[ "$family" != manual ]]; then install_missing "${camera_packages[@]}"; fi
+fi
+# Resolve kernel requirements before any package transaction, including desktop dependencies.
+if [[ "$family" != manual ]]; then
+    install_missing "${desktop_packages[@]}" "${camera_packages[@]}"
+fi
+if (( ! check_only && ! camera_only )); then
+    for cmd in git cmake ninja openssl c++; do command -v "$cmd" >/dev/null || die "Missing desktop tool: $cmd"; done
+fi
+if (( ! desktop_only )); then
     if (( ! check_only )); then
         for cmd in modprobe modinfo v4l2-ctl; do command -v "$cmd" >/dev/null || die "Missing webcam tool: $cmd"; done
         if ! module_ready; then
@@ -180,6 +189,9 @@ if (( ! desktop_only )); then
             sudo depmod -a "$kernel"
         fi
         module_ready || die "No usable module for $kernel. Check DKMS/akmods/KMP logs, kernel compatibility and Secure Boot signing."
+        if (( persist )) && ! modinfo -k "$kernel" v4l2loopback >/dev/null 2>&1; then
+            die "Module is loaded but absent from disk for $kernel. Persistent setup requires an installed module; boot the matching kernel or omit --persist-camera."
+        fi
     fi
 fi
 if (( check_only )); then log 'Read-only preflight complete; no system changes made.'; exit 0; fi
