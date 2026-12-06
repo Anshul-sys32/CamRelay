@@ -27,6 +27,13 @@ read -r pkgbase < "$pkgbase_file"
 [[ "$pkgbase" =~ ^[a-zA-Z0-9@._+-]+$ ]] || die 'Cannot safely identify the running kernel package.'
 headers="$pkgbase-headers"
 log "Running kernel: $kernel; headers package: $headers"
+# A newly installed kernel/header pair may not match the currently booted kernel.
+# Detect that before installing anything or invoking DKMS.
+if [[ ! -d "/usr/lib/modules/$kernel/build" ]] && pacman -Q "$headers" >/dev/null 2>&1; then
+    printf 'Installed headers: %s\n' "$(pacman -Q "$headers")" >&2
+    printf 'Running kernel: %s\n' "$kernel" >&2
+    die 'Installed headers do not match the running kernel. Reboot into the installed kernel and retry.'
+fi
 if ! pacman -Si "$headers" >/dev/null 2>&1 && ! pacman -Q "$headers" >/dev/null 2>&1; then
     die "Cannot find $headers in configured repositories. Install matching headers for this kernel first."
 fi
@@ -34,10 +41,25 @@ packages=("$headers" dkms v4l2loopback-dkms v4l2loopback-utils v4l-utils)
 if (( ! camera_only )); then
     packages+=(base-devel cmake ninja git qt6-base qt6-multimedia openssl)
 fi
-log 'Installing dependencies (review the pacman transaction before approving)'
-printf '%s\n' 'No package database refresh or full system upgrade is performed.' \
-    'If packages are unavailable or your system is outdated, update normally, reboot if needed, and retry.'
-sudo pacman -S --needed "${packages[@]}"
+# --needed alone still upgrades installed targets when newer versions exist.
+# Only request missing packages; do not request upgrades to installed libraries.
+missing=()
+for package in "${packages[@]}"; do
+    if ! pacman -Q "$package" >/dev/null 2>&1; then missing+=("$package"); fi
+done
+if (( ${#missing[@]} )); then
+    log 'Installing missing dependencies (review the pacman transaction before approving)'
+    printf 'Missing: %s\n' "${missing[*]}"
+    printf '%s\n' 'No package database refresh or full system upgrade is performed.' \
+        'Arch does not support partial upgrades. If dependencies conflict, stop and perform a normal system update.'
+    if ! sudo pacman -S --needed "${missing[@]}"; then
+        die 'Dependency installation failed. Do not force dependencies or replace OpenSSL manually. Update the system using your distribution-supported full upgrade procedure, reboot if necessary, and retry.'
+    fi
+else
+    log 'All required packages are already installed; skipping pacman'
+fi
+# Missing headers could have been installed for a newer repository kernel.
+[[ -d "/usr/lib/modules/$kernel/build" ]] || die "Headers do not match $kernel. Reboot into the installed kernel and retry."
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 
