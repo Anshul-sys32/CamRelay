@@ -14,6 +14,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate Arch installer shell syntax
+        if: runner.os == 'Linux'
+        run: |
+          bash -n install.sh
+          sed -n "/^cat > .*<<'HELPER'$/,/^HELPER$/p" install.sh | sed '1d;$d' > /tmp/camrelay-camera-helper.sh
+          test -s /tmp/camrelay-camera-helper.sh
+          bash -n /tmp/camrelay-camera-helper.sh
+          bash install.sh --help
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0
       - uses: jurplel/install-qt-action@v4
