@@ -76,3 +76,7 @@ Optional, disabled by default. On desktop select a trusted native OpenH264 2.7.0
 ## License
 
 CamRelay's original source code and documentation are licensed under the [MIT License](LICENSE). Third-party libraries, frameworks, codecs, and optional virtual-device drivers remain subject to their respective licenses and distribution requirements. The MIT license for CamRelay does not relicense those dependencies or grant third-party patent rights. Review applicable notices and redistribution requirements before publishing binary packages.
+
+## Camera orientation
+
+In the desktop Overview, use the rotation controls above the live preview to rotate clockwise/counterclockwise in 90-degree steps, select 0/90/180/270 degrees, or enable horizontal mirroring. Rotation and mirroring apply to JPEG and H.264 frames, to the preview immediately when a cached frame exists, and to subsequent virtual-camera frames on Windows and Linux. Linux loopback output retains its negotiated dimensions with aspect-preserving black padding. Preferences are stored locally on the desktop and survive restart. No phone-side changes or stream restart are required. Physical virtual-device verification is pending.
