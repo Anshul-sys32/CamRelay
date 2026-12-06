@@ -7,25 +7,44 @@ Native Android and desktop media relay. No browser, WebView, local web server or
 **Experimental native MVP. Earlier Android, Windows and Linux builds passed; new changes and hardware streaming require validation.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
 
 
-## Quick install — Arch Linux / Garuda
+## Quick install — Linux
 
-Run as your normal desktop user (not root). Inspect [install.sh](install.sh) before execution.
+Run as your regular desktop user, not root. Inspect [install.sh](install.sh) before execution.
 
 ```bash
 curl -fL https://raw.githubusercontent.com/Anshul-sys32/CamRelay/main/install.sh -o camrelay-install.sh && bash camrelay-install.sh --persist-camera
 ```
 
-The installer identifies the running kernel package via `/usr/lib/modules/$(uname -r)/pkgbase` (e.g. linux-lts, linux-zen, linux), installs matching headers, DKMS, v4l2loopback, Qt and build dependencies through pacman, builds a fresh desktop checkout, runs codec tests and installs the executable in `~/.local/bin/camrelay` with an application-menu launcher and icon. It creates or reuses a loopback named CamRelay without unloading other virtual webcams. With `--persist-camera`, it installs a systemd oneshot service that recreates the device at boot; this does not start CamRelay or capture media.
+The installer detects the distribution, running kernel, existing v4l2loopback module and matching kernel development files. It installs missing dependencies, builds a fresh checkout, runs the codec tests and installs the executable in `~/.local/bin/camrelay`, with an application-menu launcher and icon. It does not modify your existing clone or perform a full system upgrade.
 
-Already built CamRelay? Set up only the system webcam:
+| Distribution family | Virtual webcam strategy |
+| --- | --- |
+| Arch, Garuda, EndeavourOS, Manjaro | Existing module, or DKMS with the running kernel's package-base headers (standard, LTS, Zen, hardened, distro-specific variants) |
+| Debian, Ubuntu, Mint, Pop!_OS | Existing module, or DKMS with exact `linux-headers-$(uname -r)` |
+| Fedora and compatible mutable systems | Existing module, or akmods with exact kernel-devel; configured RPM Fusion packages may be required |
+| openSUSE | Existing module, or available kernel-flavor-specific KMP |
+| Other/custom/immutable distributions | Use preinstalled build tools, Qt and a compatible preinstalled loopback module; no automated package changes |
+
+An existing compatible module does not require headers. If headers do not match the booted kernel, the installer stops before requesting package changes. Custom kernels need a correctly prepared matching build tree; no script can guarantee support for every kernel or ABI. Secure Boot may require signing/enrolling the module using your distribution's procedure. The installer never disables Secure Boot, adds external repositories or unloads existing webcam drivers.
+
+### Installation modes
 
 ```bash
-curl -fL https://raw.githubusercontent.com/Anshul-sys32/CamRelay/main/install.sh -o camrelay-install.sh && bash camrelay-install.sh --camera-only --persist-camera
+# Read-only diagnostics and package plan
+bash camrelay-install.sh --check
+# Webcam setup only, including recreation at boot on systemd
+bash camrelay-install.sh --camera-only --persist-camera
+# Desktop app only; no kernel modules or headers required
+bash camrelay-install.sh --desktop-only
 ```
 
-Open the updated desktop app, create/use a local certificate, and confirm the automatically detected webcam under Media devices. If the old selection is empty or stale, click Detect CamRelay webcam. Connect Android in camera mode, then refresh your browser's camera list while the stream is active. Newly created devices use exclusive_caps=1, which exposes capture capabilities only while a producer is attached. If access is denied, check device permissions/ACLs; the installer reports the issue but never silently adds users to the video group.
+Omit `--persist-camera` to create the webcam for the current boot only. Persistence requires systemd and an on-disk compatible module. Older loopback versions can use initial modprobe parameters; if already loaded, dynamic creation requires compatible v4l2loopback utilities. No devices are removed or reconfigured. If a previous version of the boot service/helper exists and differs, the installer refuses to overwrite it; inspect and migrate those files manually. To disable the boot service later, use `sudo systemctl disable --now camrelay-camera.service`; this does not remove an active camera.
 
-The script assumes a maintained Arch system and does not refresh package databases or perform a full system upgrade. If running kernel and installed headers differ, reboot into the installed kernel and retry. It does not replace your audio server, install Android SDKs, open firewall ports, or modify your existing source checkout. Android APK installation is separate. Omit `--persist-camera` for a temporary camera. To disable boot provisioning later, run `sudo systemctl disable --now camrelay-camera.service`; this does not unload or delete active video devices. The installation script and clean-machine behavior require physical Arch testing.
+CamRelay requires Qt 6.5+ (Widgets, Network, Multimedia), CMake 3.21+ and C++17. Some otherwise supported distributions ship an older Qt (including Ubuntu 24.04's stock Qt 6.4). Set the environment variable `CMAKE_PREFIX_PATH` to a compatible preinstalled Qt SDK before invoking the script, or use camera-only mode with an existing application. Packages are resolved using your configured repositories, without automatically refreshing package databases; if dependencies conflict, use your distribution's supported update procedure. Already installed packages are not explicitly requested for upgrade, though package managers may update dependencies needed for new packages.
+
+Create/use a local certificate, then confirm the automatically detected CamRelay webcam in Media devices. Click Detect CamRelay webcam if an earlier saved path is stale. Enable the camera on Android and connect before refreshing the browser camera list. Access permissions are reported but group memberships are not changed automatically. No firewall rules, capture autostart, audio-server replacements or Android SDK are installed. Android installation remains separate.
+
+**Validation:** shell checks and read-only diagnostics are covered by CI; physical installation and kernel/module compatibility across all listed distributions remain unverified.
 
 ## Build
 
