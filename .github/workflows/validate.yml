@@ -94,7 +94,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle -p android :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - run: gradle -Dorg.gradle.java.home="$JAVA_HOME" -p android :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: CamRelay-android-debug
