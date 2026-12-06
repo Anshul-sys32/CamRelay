@@ -54,7 +54,7 @@ class QrScannerActivity : Activity() {
         setContentView(root);root.requestApplyInsets()
         preview.surfaceTextureListener=object:TextureView.SurfaceTextureListener{
             override fun onSurfaceTextureAvailable(t:SurfaceTexture,w:Int,h:Int){startIfReady()}
-            override fun onSurfaceTextureSizeChanged(t:SurfaceTexture,w:Int,h:Int){current?.let{transform(it.width,it.height,it.rotation)}}
+            override fun onSurfaceTextureSizeChanged(t:SurfaceTexture,w:Int,h:Int){current?.let{transform(it.width,it.height,it.sensorOrientation)}}
             override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean{stopCamera();return true}
             override fun onSurfaceTextureUpdated(t:SurfaceTexture){}
         }
@@ -85,29 +85,37 @@ class QrScannerActivity : Activity() {
                 ?:throw IllegalStateException("Compatible QR preview unavailable")
             val texture=preview.surfaceTexture?:return
             texture.setDefaultBufferSize(size.width,size.height)
-            @Suppress("DEPRECATION")
-            val displayRotation=when(windowManager.defaultDisplay.rotation){Surface.ROTATION_90->90;Surface.ROTATION_180->180;Surface.ROTATION_270->270;else->0}
-            val rotation=((characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION)?:90)-displayRotation+360)%360
-            transform(size.width,size.height,rotation)
-            val run=ScanRun(manager,id,size.width,size.height,rotation,Surface(texture));current=run;run.start()
+            val sensorOrientation=characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION)?:0
+            transform(size.width,size.height,sensorOrientation)
+            val run=ScanRun(manager,id,size.width,size.height,sensorOrientation,Surface(texture));current=run;run.start()
         }catch(e:Exception){message.text="Camera unavailable. Return and use manual pairing."}
     }
-    private fun transform(w:Int,h:Int,rotation:Int){
+    private fun transform(w:Int,h:Int,sensorOrientation:Int){
         val vw=preview.width.toFloat();val vh=preview.height.toFloat()
-        if(vw<=0||vh<=0)return
-        val bw=if(rotation%180==0)w.toFloat()else h.toFloat()
-        val bh=if(rotation%180==0)h.toFloat()else w.toFloat()
-        val scale=minOf(vw/bw,vh/bh)
+        if(vw<=0||vh<=0||w<=0||h<=0)return
+        // Camera2/TextureView already applies sensor orientation to the texture.
+        // Undo only the view's default stretch, then compensate display rotation.
+        // https://developer.android.com/media/camera/camera2/camera-preview
+        @Suppress("DEPRECATION")
+        val displayDegrees=(preview.display?.rotation?:windowManager.defaultDisplay.rotation)*90
+        val naturalW=if(sensorOrientation%180==0)w.toFloat()else h.toFloat()
+        val naturalH=if(sensorOrientation%180==0)h.toFloat()else w.toFloat()
+        val rotatedW=if(displayDegrees%180==0)naturalW else naturalH
+        val rotatedH=if(displayDegrees%180==0)naturalH else naturalW
+        val scale=minOf(vw/rotatedW,vh/rotatedH)
         val matrix=Matrix().apply{
-            setScale(w.toFloat()/vw,h.toFloat()/vh);postTranslate(-w/2f,-h/2f)
-            postRotate(rotation.toFloat());postScale(scale,scale);postTranslate(vw/2,vh/2)
+            setScale(naturalW/vw,naturalH/vh)
+            postTranslate(-naturalW/2f,-naturalH/2f)
+            postRotate(-displayDegrees.toFloat())
+            postScale(scale,scale)
+            postTranslate(vw/2f,vh/2f)
         }
         preview.setTransform(matrix)
     }
     private fun failure(run:ScanRun){runOnUiThread{
         if(current===run){stopCamera();message.text="Camera unavailable or busy. Close other camera apps, or use manual pairing."}
     }}
-    private inner class ScanRun(val manager:CameraManager,val id:String,val width:Int,val height:Int,val rotation:Int,val surface:Surface){
+    private inner class ScanRun(val manager:CameraManager,val id:String,val width:Int,val height:Int,val sensorOrientation:Int,val surface:Surface){
         private val thread=HandlerThread("CamRelay-QR").apply{start()}
         private val handler=Handler(thread.looper)
         private val stopped=AtomicBoolean(false)
