@@ -120,3 +120,7 @@ CamRelay's original source code and documentation are licensed under the [MIT Li
 ## Camera orientation
 
 In the desktop Overview, use the rotation controls above the live preview to rotate clockwise/counterclockwise in 90-degree steps, select 0/90/180/270 degrees, or enable horizontal mirroring. Rotation and mirroring apply to JPEG and H.264 frames, to the preview immediately when a cached frame exists, and to subsequent virtual-camera frames on Windows and Linux. Linux loopback output retains its negotiated dimensions with aspect-preserving black padding. Preferences are stored locally on the desktop and survive restart. No phone-side changes or stream restart are required. Physical virtual-device verification is pending.
+
+## Support the developer
+
+[☕ Buy me a coffee](https://support.anshulchauhan405405.workers.dev/) — optional support for Anshul Chauhan's independent development work. The contribution page is currently in test mode; real payments are not yet enabled.
