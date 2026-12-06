@@ -6,6 +6,27 @@ Native Android and desktop media relay. No browser, WebView, local web server or
 
 **Experimental native MVP. Earlier Android, Windows and Linux builds passed; new changes and hardware streaming require validation.** Android uses Kotlin, Camera2, AudioRecord/AudioTrack and a foreground service. Desktop uses C++17 and Qt 6 Widgets/Multimedia/Network, with system-tray operation on Windows and Linux.
 
+
+## Quick install — Arch Linux / Garuda
+
+Run as your normal desktop user (not root). Inspect [install.sh](install.sh) before execution.
+
+```bash
+curl -fL https://raw.githubusercontent.com/Anshul-sys32/CamRelay/main/install.sh -o camrelay-install.sh && bash camrelay-install.sh --persist-camera
+```
+
+The installer identifies the running kernel package via `/usr/lib/modules/$(uname -r)/pkgbase` (e.g. linux-lts, linux-zen, linux), installs matching headers, DKMS, v4l2loopback, Qt and build dependencies through pacman, builds a fresh desktop checkout, runs codec tests and installs the executable in `~/.local/bin/camrelay` with an application-menu launcher and icon. It creates or reuses a loopback named CamRelay without unloading other virtual webcams. With `--persist-camera`, it installs a systemd oneshot service that recreates the device at boot; this does not start CamRelay or capture media.
+
+Already built CamRelay? Set up only the system webcam:
+
+```bash
+curl -fL https://raw.githubusercontent.com/Anshul-sys32/CamRelay/main/install.sh -o camrelay-install.sh && bash camrelay-install.sh --camera-only --persist-camera
+```
+
+Open the updated desktop app, create/use a local certificate, and confirm the automatically detected webcam under Media devices. If the old selection is empty or stale, click Detect CamRelay webcam. Connect Android in camera mode, then refresh your browser's camera list while the stream is active. Newly created devices use exclusive_caps=1, which exposes capture capabilities only while a producer is attached. If access is denied, check device permissions/ACLs; the installer reports the issue but never silently adds users to the video group.
+
+The script assumes a maintained Arch system and does not refresh package databases or perform a full system upgrade. If running kernel and installed headers differ, reboot into the installed kernel and retry. It does not replace your audio server, install Android SDKs, open firewall ports, or modify your existing source checkout. Android APK installation is separate. Omit `--persist-camera` for a temporary camera. To disable boot provisioning later, run `sudo systemctl disable --now camrelay-camera.service`; this does not unload or delete active video devices. The installation script and clean-machine behavior require physical Arch testing.
+
 ## Build
 
 Desktop: install Qt 6.5+ (Widgets, Network, Multimedia), a working Qt TLS backend, CMake 3.21+ and a C++17 compiler. Use a Qt-configured shell:
