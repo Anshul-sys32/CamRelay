@@ -61,7 +61,7 @@ Android: open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 
 
 ## Pair
 
-Click **Create / use local certificate** on the desktop (requires the OpenSSL executable on PATH). The app generates a local RSA identity in its per-user application-data directory and reuses it on future launches. Existing keys are not overwritten. Alternatively generate a development RSA TLS certificate manually:
+Click **Create / use local certificate** on the desktop (uses the bundled OpenSSL in Windows installer/portable builds; Linux and developer builds require OpenSSL on PATH). The app generates a local RSA identity in its per-user application-data directory and reuses it on future launches. Existing keys are not overwritten. Alternatively generate a development RSA TLS certificate manually:
 ```sh
 openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout key.pem -out cert.pem -subj "/CN=CamRelay"
 ```

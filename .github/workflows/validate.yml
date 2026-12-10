@@ -42,6 +42,25 @@ jobs:
           Copy-Item build/Release/camrelay.exe dist/
           windeployqt --release --no-translations --dir dist dist/camrelay.exe
           Copy-Item README.md dist/
+      - name: Bundle Windows OpenSSL runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install 'openssl[tools]:x64-windows'
+          if ($LASTEXITCODE -ne 0) { throw "OpenSSL dependency installation failed" }
+          $root = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows'
+          $exe = Join-Path $root 'tools/openssl/openssl.exe'
+          if (!(Test-Path $exe)) { throw "OpenSSL CLI missing from vcpkg" }
+          Copy-Item $exe dist/
+          foreach ($pattern in @('libcrypto-3*.dll', 'libssl-3*.dll')) {
+            $dll = @(Get-ChildItem (Join-Path $root 'bin') -Filter $pattern -File)
+            if ($dll.Count -ne 1) { throw "Expected one OpenSSL runtime DLL for $pattern" }
+            Copy-Item $dll[0].FullName dist/ -Force
+          }
+          Copy-Item (Join-Path $root 'share/openssl/copyright') dist/OpenSSL-LICENSE.txt
+          Copy-Item packaging/windows/camrelay-openssl.cnf dist/
+          powershell -NoProfile -File packaging/windows/test-openssl.ps1 -AppDir dist
+          if ($LASTEXITCODE -ne 0) { throw "Bundled OpenSSL smoke test failed" }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
@@ -56,6 +75,23 @@ jobs:
           if (!(Test-Path $iscc)) { $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source }
           & $iscc packaging/windows/CamRelay.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke test installed OpenSSL
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'CamRelay-installed'
+          $setup = (Resolve-Path packages/CamRelay-Windows-x64-Setup.exe).Path
+          $p = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          try {
+            powershell -NoProfile -File packaging/windows/test-openssl.ps1 -AppDir $target
+            if ($LASTEXITCODE -ne 0) { throw "Installed OpenSSL smoke test failed" }
+          } finally {
+            $uninstaller = Join-Path $target 'unins000.exe'
+            if (Test-Path $uninstaller) {
+              Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+            }
+          }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

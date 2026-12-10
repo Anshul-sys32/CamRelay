@@ -19,15 +19,41 @@ inline LocalIdentity localIdentity(bool create){
     }
     if(!create)return {{},{},"No generated identity"};
     if(!QDir().mkpath(root))return {{},{},"Cannot create application-data directory"};
-    const QString executable=QStandardPaths::findExecutable("openssl");
-    if(executable.isEmpty())return {{},{},"OpenSSL executable not found. Install OpenSSL and add it to PATH, or select existing PEM files."};
+    QString executable;
+    QString config;
+#ifdef Q_OS_WIN
+    const QDir bundled(QCoreApplication::applicationDirPath());
+    const QString local=bundled.filePath("openssl.exe");
+    if(QFileInfo(local).isFile()){
+        executable=local;
+        config=bundled.filePath("camrelay-openssl.cnf");
+        if(!QFileInfo(config).isFile())return {{},{},"Bundled OpenSSL configuration is missing. Reinstall CamRelay."};
+    }
+#endif
+    if(executable.isEmpty())executable=QStandardPaths::findExecutable("openssl");
+    if(executable.isEmpty())return {{},{},
+#ifdef Q_OS_WIN
+        "OpenSSL executable not found. Reinstall CamRelay using the latest Windows installer, or select existing PEM files."
+#else
+        "OpenSSL executable not found. Install OpenSSL and add it to PATH, or select existing PEM files."
+#endif
+    };
     // Generate in a private temporary directory and rename only on success.
     QTemporaryDir work(dir.filePath("identity-XXXXXX"));
     if(!work.isValid())return {{},{},"Cannot create temporary identity directory"};
     const QString tc=work.filePath("cert.pem"),tk=work.filePath("key.pem");
     QProcess process;
     process.setProgram(executable);
-    process.setArguments({"req","-x509","-newkey","rsa:2048","-sha256","-nodes","-days","365","-keyout",tk,"-out",tc,"-subj","/CN=CamRelay"});
+    QStringList args{"req","-x509","-newkey","rsa:2048","-sha256","-nodes","-days","365","-keyout",tk,"-out",tc,"-subj","/CN=CamRelay"};
+    if(!config.isEmpty()){
+        args << "-config" << config;
+        auto env=QProcessEnvironment::systemEnvironment();
+        env.insert("OPENSSL_CONF",config);
+        env.remove("OPENSSL_CONF_INCLUDE");
+        env.remove("OPENSSL_MODULES");
+        process.setProcessEnvironment(env);
+    }
+    process.setArguments(args);
     process.start();
     if(!process.waitForStarted(3000)||!process.waitForFinished(15000)){
         process.kill();process.waitForFinished(2000);
