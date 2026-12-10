@@ -146,3 +146,34 @@ jobs:
         with:
           name: CamRelay-android-debug
           path: android/app/build/outputs/apk/debug/*.apk
+
+  publish-patch:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: CamRelay v0.1.1 with bundled Windows OpenSSL'
+    needs: [desktop, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Package and publish v0.1.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp artifacts/CamRelay-windows-installer-unsigned/CamRelay-Windows-x64-Setup.exe release/
+          (cd artifacts/CamRelay-windows-portable && zip -qr ../../release/CamRelay-Windows-x64-Portable.zip .)
+          cp artifacts/CamRelay-linux-x86_64/CamRelay-linux-x86_64.tar.gz release/
+          cp artifacts/CamRelay-linux-appimage/*.AppImage release/
+          cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
+          (cd release && sha256sum -- * > SHA256SUMS.txt)
+          cat > /tmp/release-notes.md <<'EOF'
+          Experimental patch release: Windows installer and portable package now bundle OpenSSL CLI, runtime DLLs, configuration and license. Certificate creation prefers the application-local OpenSSL executable and no longer requires a system PATH entry. CI validates certificate and key generation from both the staged and installed packages with a minimal PATH.
+          
+          Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
+          EOF
+          gh release create v0.1.1 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.1" --prerelease --notes-file /tmp/release-notes.md

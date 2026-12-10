@@ -55,7 +55,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
 cmake --build build --config Release
 ```
 
-Run build/camrelay on Linux or build/Release/camrelay.exe on multi-config Windows builds (Qt DLLs and TLS backend must be available; deployment installer is pending).
+Run build/camrelay on Linux or build/Release/camrelay.exe on multi-config Windows builds (Qt DLLs and TLS backend must be available; Windows releases include a per-user installer).
 
 Android: open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. Run the app on a physical Android 10+ device or build via `gradle -p android :app:assembleDebug`. A Gradle wrapper is not included yet.
 
@@ -103,7 +103,7 @@ Android capture callbacks feed a bounded queue (five audio packets plus latest c
 
 ## Native interface and installers
 
-Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow now attempts a per-user unsigned Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. No camera driver, firewall rule, autostart task or signing key is silently installed. Installer and AppImage execution on clean machines remain unverified. OpenSSL CLI and external virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.
+Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow now attempts a per-user unsigned Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. No camera driver, firewall rule, autostart task or signing key is silently installed. Installer and AppImage execution on clean machines remain unverified. Windows packages bundle OpenSSL CLI and its runtime; Linux requires a system OpenSSL CLI. External virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.
 
 ## Native Opus audio
 

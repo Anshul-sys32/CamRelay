@@ -1,7 +1,7 @@
 [Setup]
 AppId=CamRelay.Native
 AppName=CamRelay
-AppVersion=0.1.0
+AppVersion=0.1.1
 AppPublisher=CamRelay
 AppPublisherURL=https://github.com/Anshul-sys32/CamRelay
 DefaultDirName={localappdata}\Programs\CamRelay
