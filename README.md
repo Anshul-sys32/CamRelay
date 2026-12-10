@@ -1,6 +1,6 @@
 # CamRelay
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: Proprietary](https://img.shields.io/badge/License-Proprietary-lightgrey.svg)](LICENSE)
 
 Native Android and desktop media relay. No browser, WebView, local web server or JavaScript runtime.
 
@@ -115,7 +115,7 @@ Optional, disabled by default. On desktop select a trusted native OpenH264 2.7.0
 
 ## License
 
-CamRelay's original source code and documentation are licensed under the [MIT License](LICENSE). Third-party libraries, frameworks, codecs, and optional virtual-device drivers remain subject to their respective licenses and distribution requirements. The MIT license for CamRelay does not relicense those dependencies or grant third-party patent rights. Review applicable notices and redistribution requirements before publishing binary packages.
+CamRelay is proprietary software owned by Anshul Chauhan (Fameless). Copyright © 2026 Anshul Chauhan. All rights reserved. See the [Proprietary Software License](LICENSE). Existing third-party licenses and previously granted license rights remain unaffected. Official releases may be used as intended, including professional use. Third-party libraries, frameworks, codecs and optional virtual-device drivers retain their respective licenses, patent terms and distribution requirements. Review applicable notices before distributing binary packages.
 
 ## Camera orientation
 
