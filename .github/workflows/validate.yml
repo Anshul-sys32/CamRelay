@@ -148,7 +148,9 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
 
   publish-patch:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'release: CamRelay v0.1.1 with bundled Windows OpenSSL'
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.event.head_commit.message == 'release: CamRelay v0.1.1 with bundled Windows OpenSSL'
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
