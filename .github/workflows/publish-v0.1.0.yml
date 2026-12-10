@@ -1,0 +1,57 @@
+name: Publish CamRelay v0.1.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v0.1.0.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: camrelay-release-v0.1.0
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: '47637166530'
+      BUILD_SHA: '1efd0abc93ddde3ed7c113ad91548743f018ce5b'
+    steps:
+      - name: Verify successful source build
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN" | jq -e --arg sha "$BUILD_SHA" '.conclusion == "success" and .head_sha == $sha and .head_branch == "main"'
+      - name: Download verified build artifacts
+        run: gh run download "$BUILD_RUN" --dir artifacts
+      - name: Package release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp artifacts/CamRelay-windows-installer-unsigned/CamRelay-Windows-x64-Setup.exe release/
+          (cd artifacts/CamRelay-windows-portable && zip -qr ../../release/CamRelay-Windows-x64-Portable.zip .)
+          cp artifacts/CamRelay-linux-x86_64/CamRelay-linux-x86_64.tar.gz release/
+          cp artifacts/CamRelay-linux-appimage/*.AppImage release/
+          cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
+          (cd release && sha256sum -- * > SHA256SUMS.txt)
+      - name: Publish experimental pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view v0.1.0 >/dev/null 2>&1; then
+            echo "Release v0.1.0 already exists; refusing to overwrite."
+            exit 1
+          fi
+          cat > /tmp/release-notes.md <<'EOF'
+          Initial experimental native CamRelay pre-release, built from commit 1efd0abc93ddde3ed7c113ad91548743f018ce5b.
+          
+          Windows: unsigned installer or portable ZIP.
+          Linux: native archive requires compatible Qt runtime; AppImage is experimental.
+          Android: debug-signed APK for Android 10+.
+          
+          CI builds and automated tests passed. Physical device streaming, installation and cross-platform runtime behavior have not been verified by this release workflow.
+          SHA256SUMS.txt contains checksums for all packaged assets.
+          EOF
+          gh release create v0.1.0 release/* --target "$BUILD_SHA" --title "CamRelay v0.1.0" --prerelease --notes-file /tmp/release-notes.md
