@@ -586,9 +586,11 @@ public:
         routing->addRow(systemAudio);systemAudio->setChecked(true);
         virtualCameraEnabled->setChecked(QSettings().value("camera/windowsEnabled",windowsCamera.registered()).toBool());
         virtualCameraFormat->addItem("720p / 30 FPS",QSize(1280,720));
-        virtualCameraFormat->addItem("1080p / 30 FPS",QSize(1920,1080));
-        virtualCameraFormat->addItem("480p / 30 FPS",QSize(640,480));
-        virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value("camera/windowsFormat",0).toInt(),2));
+        if(!windowsCamera.nativeMode()){
+            virtualCameraFormat->addItem("1080p / 30 FPS",QSize(1920,1080));
+            virtualCameraFormat->addItem("480p / 30 FPS",QSize(640,480));
+        }
+        virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value("camera/windowsFormat",0).toInt(),virtualCameraFormat->count()-1));
         virtualCameraStatus->setWordWrap(true);virtualCameraStatus->setTextFormat(Qt::PlainText);
         virtualCameraStatus->setText(windowsCamera.registrationStatus());
         routing->addRow(virtualCameraEnabled);routing->addRow("Virtual camera format",virtualCameraFormat);

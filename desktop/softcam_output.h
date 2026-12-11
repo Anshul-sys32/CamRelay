@@ -3,6 +3,7 @@
 #include <QtCore>
 #include <QtGui>
 #include <cstring>
+#include "mf_camera_output.h"
 
 // Bundled independently identified DirectShow filter. Never load an arbitrary DLL.
 class SoftcamOutput {
@@ -10,6 +11,7 @@ class SoftcamOutput {
     using Send=void (__cdecl *)(void*,const void*);
     using Destroy=void (__cdecl *)(void*);
     QLibrary library;
+    MfCameraOutput mf;
     void *camera=nullptr;
     Send sendFrame=nullptr;
     Destroy destroyCamera=nullptr;
@@ -32,20 +34,23 @@ public:
     }
     ~SoftcamOutput(){stop();}
     QString error()const{return lastError;}
-    bool active()const{return camera!=nullptr;}
-    bool registered()const{
+    bool active()const{return camera!=nullptr||mf.active();}
+    bool directShowRegistered()const{
         QSettings key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{E6F5F927-8EA4-4B9D-B72C-2BE40D7D02C1}\\InprocServer32",QSettings::Registry64Format);
         const auto installed=QFileInfo(key.value("Default").toString()).canonicalFilePath();
         const auto bundled=QFileInfo(dllPath()).canonicalFilePath();
         return !installed.isEmpty()&&!bundled.isEmpty()&&installed.compare(bundled,Qt::CaseInsensitive)==0;
     }
+    bool nativeMode()const{return !directShowRegistered()&&MfCameraOutput::registered();}
+    bool registered()const{return directShowRegistered()||nativeMode();}
     QString registrationStatus()const{
+        if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to register the session camera (720p30)");
         return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):
             QStringLiteral("Camera not registered for this copy. Run CamRelay Windows setup or use preview-only mode.");
     }
-    void clear(){lastFrame.invalidate();if(!pixels.isEmpty()){pixels.fill('\0');deliver();}}
+    void clear(){mf.clear();lastFrame.invalidate();if(!pixels.isEmpty()){pixels.fill('\0');deliver();}}
     void stop(){
-        timer.stop();clear();
+        timer.stop();clear();mf.stop();
         if(camera&&destroyCamera)destroyCamera(camera);
         camera=nullptr;sendFrame=nullptr;destroyCamera=nullptr;pixels.clear();
         if(library.isLoaded())library.unload();
@@ -53,6 +58,7 @@ public:
     bool start(const QSize &size){
         stop();lastError.clear();
         if(!registered()){lastError=registrationStatus();return false;}
+        if(nativeMode()){if(mf.start())return true;lastError=mf.error();return false;}
         if(size!=QSize(640,480)&&size!=QSize(1280,720)&&size!=QSize(1920,1080)){
             lastError="Invalid virtual camera dimensions";return false;
         }
@@ -69,6 +75,7 @@ public:
         return true;
     }
     void push(const QImage &image){
+        if(mf.active()){mf.push(image);return;}
         if(!camera||image.isNull())return;
         const int w=dimensions.width(),h=dimensions.height();
         QImage output(w,h,QImage::Format_BGR888);output.fill(Qt::black);
