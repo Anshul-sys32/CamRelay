@@ -219,8 +219,9 @@ class Window : public QWidget {
     QCheckBox *systemAudio=new QCheckBox("Capture default Windows playback (WASAPI)");
     WasapiLoopback loopback;
     SoftcamOutput windowsCamera;
-    QLineEdit *softcamPath=new QLineEdit;
-    QPushButton *browseSoftcam=new QPushButton("Browse…");
+    QCheckBox *virtualCameraEnabled=new QCheckBox("Enable CamRelay Virtual Camera");
+    QComboBox *virtualCameraFormat=new QComboBox;
+    QLabel *virtualCameraStatus=new QLabel;
 #endif
     QList<QAudioDevice> outputDevices,inputDevices;
     std::unique_ptr<QAudioSink> sink;
@@ -249,7 +250,8 @@ class Window : public QWidget {
     void stopMedia(){
         pump.stop();
 #ifdef Q_OS_WIN
-        loopback.stop();windowsCamera.stop();
+        loopback.stop();windowsCamera.clear();
+        if(windowsCamera.active())virtualCameraStatus->setText("Active: waiting for phone video (black output)");
 #endif
         if(source) source->stop();
         if(sink) sink->stop();
@@ -284,7 +286,8 @@ class Window : public QWidget {
         generateIdentity->setEnabled(true);h264Path->setEnabled(true);browseH264->setEnabled(true);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
-        softcamPath->setEnabled(true);browseSoftcam->setEnabled(true);
+        windowsCamera.stop();virtualCameraEnabled->setEnabled(true);virtualCameraFormat->setEnabled(true);
+        virtualCameraStatus->setText(windowsCamera.registrationStatus());
 #endif
         updateStatus("Stopped");
     }
@@ -346,7 +349,7 @@ class Window : public QWidget {
         }
 #endif
 #ifdef Q_OS_WIN
-        if((modes&2)&&!softcamPath->text().trimmed().isEmpty()&&!windowsCamera.start(softcamPath->text().trimmed())){mediaError=windowsCamera.error();return false;}
+        // Keep the sender running while listening, including phone reconnects.
 #endif
         return true;
     }
@@ -370,6 +373,7 @@ class Window : public QWidget {
         displayFrame(oriented);
 #ifdef Q_OS_WIN
         windowsCamera.push(oriented);
+        if(windowsCamera.active())virtualCameraStatus->setText("Active: "+virtualCameraFormat->currentText()+"; receiving phone video");
 #endif
 #ifdef Q_OS_LINUX
         if(!videoNode->text().trimmed().isEmpty()&&!virtualCamera.push(oriented)){disconnectClient();updateStatus("Virtual camera write failed");}
@@ -477,13 +481,21 @@ class Window : public QWidget {
         cert=QSslCertificate(&cf,QSsl::Pem);key=QSslKey(&kf,QSsl::Rsa,QSsl::Pem);
         if(cert.isNull()||key.isNull()||cert.expiryDate()<QDateTime::currentDateTimeUtc()||cert.effectiveDate()>QDateTime::currentDateTimeUtc()){updateStatus("Invalid or expired certificate / RSA key");return;}
         if(!listener.listen(QHostAddress::AnyIPv4,Port)){updateStatus(listener.errorString());return;}
+#ifdef Q_OS_WIN
+        if(virtualCameraEnabled->isChecked()){
+            if(!windowsCamera.start(virtualCameraFormat->currentData().toSize())){
+                listener.close();virtualCameraStatus->setText(windowsCamera.error());updateStatus(windowsCamera.error());return;
+            }
+            virtualCameraStatus->setText("Active: "+virtualCameraFormat->currentText()+"; waiting for phone frames");
+        }else virtualCameraStatus->setText("Disabled (preview only)");
+#endif
         pin->setText(QString::fromLatin1(cert.digest(QCryptographicHash::Sha256).toHex()));
         renewToken();tokenTimer.start(120000);
         startButton->setEnabled(false);stopButton->setEnabled(true);
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
         showQr->setEnabled(true);generateIdentity->setEnabled(false);h264Path->setEnabled(false);browseH264->setEnabled(false);
 #ifdef Q_OS_WIN
-        systemAudio->setEnabled(false);softcamPath->setEnabled(false);browseSoftcam->setEnabled(false);
+        systemAudio->setEnabled(false);virtualCameraEnabled->setEnabled(false);virtualCameraFormat->setEnabled(false);
 #endif
         const bool found=discovery.start();
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
@@ -572,14 +584,17 @@ public:
         routing->addRow("Phone mic output",outputs);routing->addRow("PC audio input",inputs);routing->addRow(allowSpeaker);
 #ifdef Q_OS_WIN
         routing->addRow(systemAudio);systemAudio->setChecked(true);
-        softcamPath->setPlaceholderText("Optional x64 softcam.dll (preview only if blank)");
-        auto *cameraRow=new QWidget;auto *cameraLayout=new QHBoxLayout(cameraRow);cameraLayout->setContentsMargins(0,0,0,0);
-        cameraLayout->addWidget(softcamPath,1);cameraLayout->addWidget(browseSoftcam);
-        routing->addRow("DirectShow camera",cameraRow);
-        connect(browseSoftcam,&QPushButton::clicked,this,[this]{
-            const auto path=QFileDialog::getOpenFileName(this,"Select trusted Softcam DLL",QString(),"Softcam (softcam.dll)");
-            if(!path.isEmpty())softcamPath->setText(path);
-        });
+        virtualCameraEnabled->setChecked(QSettings().value("camera/windowsEnabled",windowsCamera.registered()).toBool());
+        virtualCameraFormat->addItem("720p / 30 FPS",QSize(1280,720));
+        virtualCameraFormat->addItem("1080p / 30 FPS",QSize(1920,1080));
+        virtualCameraFormat->addItem("480p / 30 FPS",QSize(640,480));
+        virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value("camera/windowsFormat",0).toInt(),2));
+        virtualCameraStatus->setWordWrap(true);virtualCameraStatus->setTextFormat(Qt::PlainText);
+        virtualCameraStatus->setText(windowsCamera.registrationStatus());
+        routing->addRow(virtualCameraEnabled);routing->addRow("Virtual camera format",virtualCameraFormat);
+        routing->addRow("Camera status",virtualCameraStatus);
+        connect(virtualCameraEnabled,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("camera/windowsEnabled",enabled);});
+        connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[](int index){QSettings().setValue("camera/windowsFormat",index);});
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif
