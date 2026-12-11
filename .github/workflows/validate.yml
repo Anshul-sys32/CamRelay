@@ -161,7 +161,7 @@ jobs:
   publish-patch:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.event.head_commit.message == 'release: CamRelay v0.1.1 with bundled Windows OpenSSL'
+      github.event.head_commit.message == 'release: CamRelay v0.1.2 dedicated Windows virtual camera'
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -173,7 +173,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.1
+      - name: Package and publish v0.1.2
         shell: bash
         run: |
           set -euo pipefail
@@ -185,8 +185,8 @@ jobs:
           cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
           (cd release && sha256sum -- * > SHA256SUMS.txt)
           cat > /tmp/release-notes.md <<'EOF'
-          Experimental patch release: Windows installer and portable package now bundle OpenSSL CLI, runtime DLLs, configuration and license. Certificate creation prefers the application-local OpenSSL executable and no longer requires a system PATH entry. CI validates certificate and key generation from both the staged and installed packages with a minimal PATH.
+          Experimental release: dedicated x64 CamRelay Virtual Camera (DirectShow), installer-managed registration and uninstall cleanup, selectable output resolution, black idle frames, phone reconnect behavior, embedded installer and application icon. The installer now requires administrator approval and installs under Program Files. Uninstall older per-user installations first. Bundled OpenSSL remains included. CI checks COM registration and negotiation, two filter instances, OpenSSL, and uninstall cleanup. Actual browser capture, physical streaming, Windows 11 Media Foundation and 60 FPS remain unverified or pending.
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
-          gh release create v0.1.1 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.1" --prerelease --notes-file /tmp/release-notes.md
+          gh release create v0.1.2 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.2" --prerelease --notes-file /tmp/release-notes.md
