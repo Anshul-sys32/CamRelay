@@ -55,7 +55,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH=/path/to/Qt/6.8.3/gcc_64
 cmake --build build --config Release
 ```
 
-Run build/camrelay on Linux or build/Release/camrelay.exe on multi-config Windows builds (Qt DLLs and TLS backend must be available; Windows releases include a per-user installer).
+Run build/camrelay on Linux or build/Release/camrelay.exe on multi-config Windows builds (Qt DLLs and TLS backend must be available; Windows setup requires administrator approval to register the system-wide camera).
 
 Android: open android/ in Android Studio with JDK 17, Android SDK 35 and Gradle 8.9. Run the app on a physical Android 10+ device or build via `gradle -p android :app:assembleDebug`. A Gradle wrapper is not included yet.
 
@@ -74,7 +74,7 @@ Android streaming lives in a foreground service, not the Activity. A persistent 
 ## System devices
 
 * Phone mic -> selected desktop audio output. Windows: select an installed VB-CABLE CABLE Input; other applications select CABLE Output as microphone. Linux: create a virtual sink using PipeWire/PulseAudio compatibility and select its monitor as microphone in the target app. External virtual devices are not installed by CamRelay.
-* Phone camera -> desktop preview and experimental Linux v4l2loopback YUYV output. Create a loopback device separately, e.g. `sudo modprobe v4l2loopback video_nr=10 card_label=CamRelay exclusive_caps=1`, ensure access, then enter /dev/video10 before listening. Windows has an optional native DirectShow Softcam sender backend. Install/register a trusted x64 Softcam DLL separately, select its absolute path in CamRelay before listening, then select DirectShow Softcam in the receiving application. No DLL is bundled or automatically installed. Native Media Foundation camera registration remains pending.
+* Phone camera -> desktop preview and experimental Linux v4l2loopback YUYV output. Create a loopback device separately, e.g. `sudo modprobe v4l2loopback video_nr=10 card_label=CamRelay exclusive_caps=1`, ensure access, then enter /dev/video10 before listening. Windows setup bundles and registers **CamRelay Virtual Camera**, an x64 DirectShow filter with independent CLSID and shared memory based on MIT-licensed Softcam. Choose 480p, 720p or 1080p at nominal 30 FPS before listening; JPEG still supplies at most 10 FPS. Output is black without a phone and resumes when it reconnects. Open or reopen the receiving application after starting the listener, especially when using a non-default resolution. Preview-only mode remains available. Native Windows 11 Media Foundation registration, 32-bit clients, 60 FPS and physical multi-client streaming are pending.
 * PC audio -> phone: explicitly enable sharing and select an audio capture device (e.g. a PipeWire sink monitor or an available Windows loopback/stereo-mix source). Windows offers native WASAPI loopback of the default multimedia playback endpoint; no Stereo Mix required. Enable PC audio sharing and leave Capture default Windows playback checked. For simultaneous mic and speaker, select a separate virtual mic output (VB-CABLE) to avoid direct feedback. The Windows audio engine is requested to convert to 48 kHz mono PCM; unsupported endpoints report an error. Default-device changes and protected audio may interrupt or prevent capture; automatic routing is pending. No hidden capture.
 
 All audio devices must support 48 kHz mono signed 16-bit PCM. Current camera uses JPEG frames capped at 10 fps (actual rate depends on device); camera orientation, H.264/Opus, WebRTC, congestion control remain planned. TLS TCP is a temporary native integration transport, not a final latency solution.
@@ -103,7 +103,7 @@ Android capture callbacks feed a bounded queue (five audio packets plus latest c
 
 ## Native interface and installers
 
-Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow now attempts a per-user unsigned Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. No camera driver, firewall rule, autostart task or signing key is silently installed. Installer and AppImage execution on clean machines remain unverified. Windows packages bundle OpenSSL CLI and its runtime; Linux requires a system OpenSSL CLI. External virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.
+Desktop separates connection, media routing and advanced credentials in native Qt tabs; Android presents discovery, pairing, mode selection and status with manual credentials collapsed by default and system light/dark themes. The CI workflow builds an unsigned elevated Windows installer (Inno Setup) and an experimental x86-64 Linux AppImage using version-pinned linuxdeploy tools. The installer registers the user-mode DirectShow camera filter and removes it on uninstall; no kernel driver, firewall rule, autostart task or signing key is installed. Installer and AppImage execution on clean machines remain unverified. Windows packages bundle OpenSSL CLI and its runtime; Linux requires a system OpenSSL CLI. External virtual device setup may still be needed. AppImage is built on Ubuntu 24.04; older distributions may not be compatible.
 
 ## Native Opus audio
 
@@ -124,3 +124,7 @@ In the desktop Overview, use the rotation controls above the live preview to rot
 ## Support the developer
 
 [☕ Buy me a coffee](https://support.anshulchauhan405405.workers.dev/) — optional support for Anshul Chauhan's independent development work. The contribution page is currently in test mode; real payments are not yet enabled.
+
+## Windows camera setup and upgrade
+
+Uninstall the earlier per-user CamRelay application first (keep your settings), then run the new setup with administrator approval. The system camera DLL is installed under Program Files. Launch normally, enable CamRelay Virtual Camera in Media devices, start listening, connect the phone with camera enabled and refresh the browser camera list. Black output is intentional while idle or disconnected. If registration is missing, rerun setup; never register the portable DLL from a user-writable directory. Portable/source builds can still use preview-only mode. Other camera apps and their registrations are untouched. CI checks registration, two filter instances, 720p negotiation, icon presence and uninstall cleanup; browser frame delivery and concurrent streaming remain physical tests.

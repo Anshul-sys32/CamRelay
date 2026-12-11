@@ -4,52 +4,79 @@
 #include <QtGui>
 #include <cstring>
 
-// Optional external DirectShow backend. No driver installation or DLL downloads
-// are performed by CamRelay. Only an explicitly selected absolute DLL is loaded.
+// Bundled independently identified DirectShow filter. Never load an arbitrary DLL.
 class SoftcamOutput {
     using Create=void* (__cdecl *)(int,int,float);
-    using Send=void (__cdecl *)(void*,const unsigned char*);
+    using Send=void (__cdecl *)(void*,const void*);
     using Destroy=void (__cdecl *)(void*);
     QLibrary library;
     void *camera=nullptr;
     Send sendFrame=nullptr;
     Destroy destroyCamera=nullptr;
     QString lastError;
-    static constexpr int Width=640, Height=480;
+    QSize dimensions;
+    QByteArray pixels;
+    QTimer timer;
+    QElapsedTimer lastFrame;
+    QString dllPath()const{return QCoreApplication::applicationDirPath()+"/camrelay_camera.dll";}
+    void deliver(){
+        if(camera&&sendFrame&&!pixels.isEmpty()){
+            if(lastFrame.isValid()&&lastFrame.elapsed()>2000){pixels.fill('\0');lastFrame.invalidate();}
+            sendFrame(camera,pixels.constData());
+        }
+    }
 public:
+    SoftcamOutput(){
+        timer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&timer,&QTimer::timeout,&timer,[this]{deliver();});
+    }
     ~SoftcamOutput(){stop();}
     QString error()const{return lastError;}
     bool active()const{return camera!=nullptr;}
+    bool registered()const{
+        QSettings key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{E6F5F927-8EA4-4B9D-B72C-2BE40D7D02C1}\\InprocServer32",QSettings::Registry64Format);
+        const auto installed=QFileInfo(key.value("Default").toString()).canonicalFilePath();
+        const auto bundled=QFileInfo(dllPath()).canonicalFilePath();
+        return !installed.isEmpty()&&!bundled.isEmpty()&&installed.compare(bundled,Qt::CaseInsensitive)==0;
+    }
+    QString registrationStatus()const{
+        return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):
+            QStringLiteral("Camera not registered for this copy. Run CamRelay Windows setup or use preview-only mode.");
+    }
+    void clear(){lastFrame.invalidate();if(!pixels.isEmpty()){pixels.fill('\0');deliver();}}
     void stop(){
+        timer.stop();clear();
         if(camera&&destroyCamera)destroyCamera(camera);
-        camera=nullptr;sendFrame=nullptr;destroyCamera=nullptr;
+        camera=nullptr;sendFrame=nullptr;destroyCamera=nullptr;pixels.clear();
         if(library.isLoaded())library.unload();
     }
-    bool start(const QString &path){
+    bool start(const QSize &size){
         stop();lastError.clear();
-        QFileInfo info(path);
-        if(!info.isAbsolute()||!info.isFile()||info.fileName().compare("softcam.dll",Qt::CaseInsensitive)!=0){
-            lastError="Select the absolute path to a trusted x64 softcam.dll";return false;
+        if(!registered()){lastError=registrationStatus();return false;}
+        if(size!=QSize(640,480)&&size!=QSize(1280,720)&&size!=QSize(1920,1080)){
+            lastError="Invalid virtual camera dimensions";return false;
         }
-        library.setFileName(info.absoluteFilePath());
-        if(!library.load()){lastError=library.errorString();return false;}
+        dimensions=size;
+        library.setFileName(dllPath());
+        if(!library.load()){lastError="CamRelay camera DLL: "+library.errorString();return false;}
         auto create=reinterpret_cast<Create>(library.resolve("scCreateCamera"));
         sendFrame=reinterpret_cast<Send>(library.resolve("scSendFrame"));
         destroyCamera=reinterpret_cast<Destroy>(library.resolve("scDeleteCamera"));
-        if(!create||!sendFrame||!destroyCamera){lastError="Softcam sender API is unavailable";stop();return false;}
-        camera=create(Width,Height,10.0f);
-        if(!camera){lastError="Softcam camera could not start; check registration and competing senders";stop();return false;}
+        if(!create||!sendFrame||!destroyCamera){lastError="CamRelay camera sender API unavailable";stop();return false;}
+        camera=create(size.width(),size.height(),30.0f);
+        if(!camera){lastError="CamRelay camera could not start. Close other CamRelay instances or camera clients and retry.";stop();return false;}
+        pixels=QByteArray(size.width()*size.height()*3,'\0');deliver();timer.start(33);
         return true;
     }
     void push(const QImage &image){
         if(!camera||image.isNull())return;
-        QImage output(Width,Height,QImage::Format_BGR888);output.fill(Qt::black);
-        const auto scaled=image.scaled(Width,Height,Qt::KeepAspectRatio,Qt::FastTransformation);
-        { QPainter painter(&output);painter.drawImage((Width-scaled.width())/2,(Height-scaled.height())/2,scaled); }
-        QByteArray pixels(Width*Height*3,'\0');
-        for(int y=0;y<Height;++y)
-            std::memcpy(pixels.data()+y*Width*3,output.constScanLine(y),Width*3);
-        sendFrame(camera,reinterpret_cast<const unsigned char*>(pixels.constData()));
+        const int w=dimensions.width(),h=dimensions.height();
+        QImage output(w,h,QImage::Format_BGR888);output.fill(Qt::black);
+        const auto scaled=image.scaled(w,h,Qt::KeepAspectRatio,Qt::FastTransformation);
+        {QPainter painter(&output);painter.drawImage((w-scaled.width())/2,(h-scaled.height())/2,scaled);}
+        for(int y=0;y<h;++y)
+            std::memcpy(pixels.data()+y*w*3,output.constScanLine(y),w*3);
+        lastFrame.restart();
     }
 };
 #endif

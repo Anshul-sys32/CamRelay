@@ -42,6 +42,11 @@ jobs:
           Copy-Item build/Release/camrelay.exe dist/
           windeployqt --release --no-translations --dir dist dist/camrelay.exe
           Copy-Item README.md dist/
+          Copy-Item packaging/windows/camrelay.ico dist/
+      - name: Build isolated CamRelay DirectShow camera
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./packaging/windows/build-camera.ps1 -OutputDir dist
       - name: Bundle Windows OpenSSL runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -86,10 +91,16 @@ jobs:
           try {
             powershell -NoProfile -File packaging/windows/test-openssl.ps1 -AppDir $target
             if ($LASTEXITCODE -ne 0) { throw "Installed OpenSSL smoke test failed" }
+            & build/Release/camera_smoke.exe (Join-Path $target 'camrelay_camera.dll')
+            if ($LASTEXITCODE -ne 0) { throw "Installed virtual camera smoke test failed: $LASTEXITCODE" }
+            if (!(Test-Path (Join-Path $target 'camrelay.ico'))) { throw "Installer icon missing" }
           } finally {
             $uninstaller = Join-Path $target 'unins000.exe'
             if (Test-Path $uninstaller) {
-              Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+              $u = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+              if ($u.ExitCode -ne 0) { throw 'Uninstall failed' }
+              if (Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E6F5F927-8EA4-4B9D-B72C-2BE40D7D02C1}\InprocServer32') { throw 'Camera registration remained after uninstall' }
+              if (Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance\CamRelay Virtual Camera') { throw 'Camera category entry remained after uninstall' }
             }
           }
       - uses: actions/upload-artifact@v4
