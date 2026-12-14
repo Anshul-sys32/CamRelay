@@ -101,7 +101,7 @@ class Dialog : public QDialog {
         QTimer::singleShot(10*60*1000,r,[r]{if(r->isRunning())r->abort();});
         return r;
     }
-    void small(const QUrl& url,qsizetype limit,std::function<void(QByteArray)> done){
+    void fetchMetadata(const QUrl& url,qsizetype limit,std::function<void(QByteArray)> done){
         auto* r=request(url);
         auto bytes=std::make_shared<QByteArray>();
         auto drain=[r,bytes,limit]{
@@ -122,7 +122,7 @@ class Dialog : public QDialog {
         release={};expected.clear();verified.clear();
         check->setEnabled(false);action->setEnabled(false);progress->setRange(0,0);progress->show();
         status->setText("Checking GitHub releases…");
-        small(QUrl("https://api.github.com/repos/Anshul-sys32/CamRelay/releases?per_page=50"),2*1024*1024,[this](QByteArray data){
+        fetchMetadata(QUrl("https://api.github.com/repos/Anshul-sys32/CamRelay/releases?per_page=50"),2*1024*1024,[this](QByteArray data){
             try{
 #ifdef Q_OS_WIN
                 release=newest(data,CAMRELAY_VERSION,installer);
@@ -160,7 +160,7 @@ class Dialog : public QDialog {
         if(!verified.isEmpty()){launch();return;}
         action->setEnabled(false);check->setEnabled(false);progress->setRange(0,0);progress->show();
         status->setText("Reading release checksum…");
-        small(QUrl(base+"download/"+release.tag+"/"+sums),128*1024,[this](QByteArray data){
+        fetchMetadata(QUrl(base+"download/"+release.tag+"/"+sums),128*1024,[this](QByteArray data){
             expected=digest(data,installer);
             if(expected.isEmpty()){idle("Missing or invalid installer SHA-256 checksum.");return;}
             const auto dir=cacheDir();
