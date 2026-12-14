@@ -2,9 +2,69 @@
 #include <windows.h>
 #include <mfapi.h>
 #include <mfidl.h>
+#include <mferror.h>
+#include <propvarutil.h>
 #include <wrl/client.h>
 #include <iostream>
 using Microsoft::WRL::ComPtr;
+static HRESULT nextEvent(IMFMediaEventGenerator* source,MediaEventType want,IMFMediaEvent** out){
+    *out=nullptr;
+    auto deadline=GetTickCount64()+3000;
+    while(GetTickCount64()<deadline){
+        ComPtr<IMFMediaEvent> e;
+        HRESULT hr=source->GetEvent(MF_EVENT_FLAG_NO_WAIT,&e);
+        if(hr==MF_E_NO_EVENTS_AVAILABLE){Sleep(5);continue;}
+        if(FAILED(hr))return hr;
+        MediaEventType type=MEUnknown;hr=e->GetType(&type);if(FAILED(hr))return hr;
+        HRESULT status=S_OK;hr=e->GetStatus(&status);if(FAILED(hr)||FAILED(status))return FAILED(hr)?hr:status;
+        if(type==want){*out=e.Detach();return S_OK;}
+    }
+    return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+}
+static HRESULT sampleTest(IMFMediaSource* source,IMFPresentationDescriptor* pd,IMFMediaType* type,UINT32 w,UINT32 h,UINT32 fps,GUID subtype){
+    ComPtr<IMFSampleAllocatorControl> control;
+    HRESULT hr=source->QueryInterface(IID_PPV_ARGS(&control));if(FAILED(hr))return hr;
+    ComPtr<IMFVideoSampleAllocatorEx> allocator;
+    hr=MFCreateVideoSampleAllocatorEx(IID_PPV_ARGS(&allocator));if(FAILED(hr))return hr;
+    hr=control->SetDefaultAllocator(0,allocator.Get());if(FAILED(hr))return hr;
+    hr=pd->SelectStream(0);if(FAILED(hr))return hr;
+    PROPVARIANT position;PropVariantInit(&position);
+    hr=source->Start(pd,&GUID_NULL,&position);
+    if(FAILED(hr)){std::cerr<<"source Start failed\n";return hr;}
+    hr=[&]()->HRESULT{
+        ComPtr<IMFMediaEvent> event;
+        auto result=nextEvent(source,MENewStream,&event);if(FAILED(result))return result;
+        PROPVARIANT value;PropVariantInit(&value);
+        result=event->GetValue(&value);
+        ComPtr<IMFMediaStream> stream;
+        if(SUCCEEDED(result)&&value.vt==VT_UNKNOWN&&value.punkVal)result=value.punkVal->QueryInterface(IID_PPV_ARGS(&stream));
+        else if(SUCCEEDED(result))result=E_FAIL;
+        PropVariantClear(&value);if(FAILED(result))return result;
+        event.Reset();result=nextEvent(stream.Get(),MEStreamStarted,&event);if(FAILED(result))return result;
+        result=stream->RequestSample(nullptr);if(FAILED(result)){std::cerr<<"RequestSample failed\n";return result;}
+        event.Reset();result=nextEvent(stream.Get(),MEMediaSample,&event);if(FAILED(result))return result;
+        PropVariantInit(&value);result=event->GetValue(&value);
+        ComPtr<IMFSample> sample;
+        if(SUCCEEDED(result)&&value.vt==VT_UNKNOWN&&value.punkVal)result=value.punkVal->QueryInterface(IID_PPV_ARGS(&sample));
+        else if(SUCCEEDED(result))result=E_FAIL;
+        PropVariantClear(&value);if(FAILED(result))return result;
+        LONGLONG duration=0;result=sample->GetSampleDuration(&duration);if(FAILED(result)||duration!=10000000LL/fps)return E_FAIL;
+        DWORD size=0;result=sample->GetBufferCount(&size);if(FAILED(result)||!size)return E_FAIL;
+        ComPtr<IMFMediaBuffer> buffer;result=sample->GetBufferByIndex(0,&buffer);if(FAILED(result))return result;
+        ComPtr<IMF2DBuffer2> twoD;result=buffer.As(&twoD);if(FAILED(result))return result;
+        BYTE* scan=nullptr,*start=nullptr;LONG pitch=0;DWORD length=0;
+        result=twoD->Lock2DSize(MF2DBuffer_LockFlags_Read,&scan,&pitch,&start,&length);
+        if(FAILED(result))return result;
+        const DWORD minimum=subtype==MFVideoFormat_NV12?w*h*3/2:w*h*4;
+        const bool valid=scan&&start&&pitch&&length>=minimum;
+        twoD->Unlock2D();
+        if(!valid)return E_FAIL;
+        std::cout<<"Actual sample "<<w<<"x"<<h<<" @ "<<fps<<" received ("<<length<<" bytes)\n";
+        return S_OK;
+    }();
+    HRESULT stop=source->Stop();
+    return FAILED(hr)?hr:stop;
+}
 static HRESULT check(const wchar_t* id){
     CLSID clsid{};HRESULT hr=CLSIDFromString(id,&clsid);if(FAILED(hr))return hr;
     ComPtr<IMFActivate> activate;
@@ -39,7 +99,21 @@ static HRESULT check(const wchar_t* id){
             ComPtr<IMFMediaType> negotiated;h=handler->GetCurrentMediaType(&negotiated);if(FAILED(h))return h;
             DWORD flags=0;if(type->IsEqual(negotiated.Get(),&flags)!=S_OK)return E_FAIL;
         }
-        return found==15?S_OK:E_FAIL;
+        if(found!=15)return E_FAIL;
+        // Request a real 720p NV12 sample. On a CI service session the expected
+        // image is black (no phone), but the full source lifecycle must work.
+        for(DWORD i=0;i<count;++i){
+            ComPtr<IMFMediaType> type;
+            h=handler->GetMediaTypeByIndex(i,&type);if(FAILED(h))return h;
+            GUID sub{};UINT32 width=0,height=0;
+            h=type->GetGUID(MF_MT_SUBTYPE,&sub);if(FAILED(h))return h;
+            h=MFGetAttributeSize(type.Get(),MF_MT_FRAME_SIZE,&width,&height);if(FAILED(h))return h;
+            if(sub==MFVideoFormat_NV12&&width==1280&&height==720){
+                h=handler->SetCurrentMediaType(type.Get());if(FAILED(h))return h;
+                return sampleTest(source.Get(),pd.Get(),type.Get(),width,height,30,sub);
+            }
+        }
+        return E_FAIL;
     }();
     source->Shutdown();activate->ShutdownObject();
     return hr;

@@ -18,8 +18,15 @@ try{
   Copy-Item (Join-Path $PSScriptRoot '../../native/windows/camrelay_pipe.h') (Join-Path $src 'CamRelayPipe.h')
   Replace-Exact "$src/dllmain.cpp" '0x3cad447d,0xf283,0x4af4,{0xa3,0xb2,0x6f,0x53,0x63,0x30,0x9f,0x52}' '0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xab}'
   Replace-Exact "$src/Activator.cpp" '#include "Activator.h"' ('#include "Activator.h"'+[Environment]::NewLine+'#include "CamRelayPipe.h"')
+  Replace-Exact "$src/Activator.cpp" '_source = winrt::make_self<MediaSource>();' '// Source is created at activation, after Frame Server supplies attributes.'
+  Replace-Exact "$src/Activator.cpp" 'RETURN_IF_FAILED(_source->Initialize(this));' '// Initialization deferred to ActivateObject.'
   $activate=@'
     // Known client session first; absent service context uses only the active console.
+    if(!_source){
+        auto source=winrt::make_self<MediaSource>();
+        RETURN_IF_FAILED(source->Initialize(this));
+        _source=std::move(source);
+    }
     const auto route=camrelay_pipe::resolve(pid);
     RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::sessionAttribute,route.session));
     RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::routeAttribute,route.method));
@@ -76,6 +83,40 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
   Replace-Exact $stream 'RETURN_IF_FAILED(_allocator->SetDirectXManager(manager));' '// CPU-backed sample allocator for this experimental source.'
   Replace-Exact $stream 'RETURN_IF_FAILED(_generator.SetD3DManager(manager, NUM_IMAGE_COLS, NUM_IMAGE_ROWS));' '// Do not allocate a GPU render target for a CPU frame pipe.'
   Replace-Exact $stream 'if (_state = value)' 'if (_state == value)'
+  # Match the Windows-Camera reference: blocking GetEvent must not hold the
+  # source/stream lock while other calls need that lock to queue events.
+  foreach($kind in @('MediaSource','MediaStream')){
+    $path="$src/$kind.cpp"
+    $s=[IO.File]::ReadAllText($path)
+    $a=$s.IndexOf("STDMETHODIMP $kind"+'::GetEvent(')
+    $b=$s.IndexOf("STDMETHODIMP $kind"+'::QueueEvent(', $a)
+    if($a -lt 0 -or $b -le $a){throw 'Pinned event implementation changed'}
+    $event=@'
+STDMETHODIMP CLASSNAME::GetEvent(DWORD dwFlags, IMFMediaEvent** ppEvent)
+{
+    RETURN_HR_IF_NULL(E_POINTER,ppEvent);
+    *ppEvent=nullptr;
+    wil::com_ptr_nothrow<IMFMediaEventQueue> queue;
+    {
+        winrt::slim_lock_guard lock(_lock);
+        RETURN_HR_IF(MF_E_SHUTDOWN,!_queue);
+        queue=_queue;
+    }
+    return queue->GetEvent(dwFlags,ppEvent);
+}
+
+'@
+    [IO.File]::WriteAllText($path,$s.Substring(0,$a)+$event.Replace('CLASSNAME',$kind)+[Environment]::NewLine+$s.Substring($b),[Text.UTF8Encoding]::new($false))
+  }
+  # Stream attributes must be available on the descriptor as well as the stream.
+  $descriptor=@'
+RETURN_IF_FAILED_MSG(MFCreateStreamDescriptor(_index, (DWORD)types.size(), types.get(), &_descriptor), "MFCreateStreamDescriptor failed");
+    RETURN_IF_FAILED(_descriptor->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY,PINNAME_VIDEO_CAPTURE));
+    RETURN_IF_FAILED(_descriptor->SetUINT32(MF_DEVICESTREAM_STREAM_ID,_index));
+    RETURN_IF_FAILED(_descriptor->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED,1));
+    RETURN_IF_FAILED(_descriptor->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES,MFFrameSourceTypes::MFFrameSourceTypes_Color));
+'@
+  Replace-Exact $stream 'RETURN_IF_FAILED_MSG(MFCreateStreamDescriptor(_index, (DWORD)types.size(), types.get(), &_descriptor), "MFCreateStreamDescriptor failed");' $descriptor
   $timestamp=@'
     wil::com_ptr_nothrow<IMFAttributes> attrs;
     UINT32 session=0,method=0;
@@ -90,6 +131,9 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
   Replace-Exact $stream 'RETURN_IF_FAILED(sample->SetSampleTime(MFGetSystemTime()));' $timestamp
   Replace-Exact "$src/Activator.cpp" 'MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1' 'MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 0'
   # Keep the original camera CLSID. Expose both modes through one stream descriptor.
+  $sourceHeader="$src/MediaSource.h"
+  Replace-Exact $sourceHeader 'stream->Initialize(this, i);' '// Initialized with checked HRESULT in MediaSource::Initialize.'
+  Replace-Exact "$src/MediaSource.cpp" 'auto streams = wil::make_unique_cotaskmem_array' ('for (uint32_t i=0;i<_streams.size();++i){RETURN_IF_FAILED(_streams[i]->Initialize(this,i));}'+[Environment]::NewLine+'auto streams = wil::make_unique_cotaskmem_array')
   $s=[IO.File]::ReadAllText($stream)
   $a=$s.IndexOf('// set 1 here to force RGB32 only')
   $b=$s.IndexOf('RETURN_IF_FAILED_MSG(MFCreateStreamDescriptor', $a)
@@ -97,7 +141,7 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
   $types=@'
 auto types = wil::make_unique_cotaskmem_array<wil::com_ptr_nothrow<IMFMediaType>>(4);
     for(UINT32 i=0;i<4;++i){
-        const bool high=i>=2, nv12=(i%2)!=0;
+        const bool high=i>=2, nv12=(i%2)==0;
         const UINT32 w=high?1920:1280,h=high?1080:720,fps=high?60:30;
         wil::com_ptr_nothrow<IMFMediaType> type;
         RETURN_IF_FAILED(MFCreateMediaType(&type));
@@ -120,7 +164,8 @@ auto types = wil::make_unique_cotaskmem_array<wil::com_ptr_nothrow<IMFMediaType>
   [IO.File]::WriteAllText($stream,$s.Substring(0,$a)+$types+[Environment]::NewLine+$s.Substring($b),[Text.UTF8Encoding]::new($false))
   # Negotiate frame dimensions and cadence from the selected IMFMediaType.
   $header="$src/MediaStream.h"
-  Replace-Exact $header 'GUID _format;' 'GUID _format; UINT32 _frameRate=30;'
+  Replace-Exact $header 'IMFVideoSampleAllocatorEx> _allocator' 'IMFVideoSampleAllocator> _allocator'
+  Replace-Exact $header 'GUID _format;' 'GUID _format; UINT32 _frameRate=30; wil::com_ptr_nothrow<IMFMediaType> _activeType;'
   $s=[IO.File]::ReadAllText($stream)
   $a=$s.IndexOf('HRESULT MediaStream::Start(IMFMediaType* type)')
   $b=$s.IndexOf('MFSampleAllocatorUsage MediaStream::GetAllocatorUsage()', $a)
@@ -148,6 +193,11 @@ HRESULT MediaStream::Start(IMFMediaType* type)
         _state=MF_STREAM_STATE_RUNNING;
         return _queue->QueueEventParamVar(MEStreamStarted,GUID_NULL,S_OK,nullptr);
     }
+    if(_state==MF_STREAM_STATE_RUNNING&&_activeType){
+        BOOL match=FALSE;
+        if(SUCCEEDED(_activeType->Compare(selected.get(),MF_ATTRIBUTES_MATCH_ALL_ITEMS,&match))&&match)
+            return _queue->QueueEventParamVar(MEStreamStarted,GUID_NULL,S_OK,nullptr);
+    }
     if(_state!=MF_STREAM_STATE_STOPPED){
         RETURN_IF_FAILED(_allocator->UninitializeSampleAllocator());
         _state=MF_STREAM_STATE_STOPPED;
@@ -158,6 +208,7 @@ HRESULT MediaStream::Start(IMFMediaType* type)
     _generator.SetRate(n);
     RETURN_IF_FAILED(_generator.EnsureRenderTarget(w,h));
     RETURN_IF_FAILED(_allocator->InitializeSampleAllocator(10,selected.get()));
+    _activeType=selected;
     _state=MF_STREAM_STATE_RUNNING;
     return _queue->QueueEventParamVar(MEStreamStarted,GUID_NULL,S_OK,nullptr);
 }
@@ -207,8 +258,7 @@ hr=E_FAIL;
   $end=$s.IndexOf('}',$end);$end=$s.IndexOf('}',$end+1)+1
   [IO.File]::WriteAllText($frame,$s.Substring(0,$a)+$newRgb+[Environment]::NewLine+$s.Substring($end),[Text.UTF8Encoding]::new($false))
   Replace-Exact $stream 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue);' 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue); RETURN_HR_IF(MF_E_INVALIDREQUEST,_state!=MF_STREAM_STATE_RUNNING);'
-  # Legacy profile advertises both rates for browser enumeration.
-  Replace-Exact "$src/MediaSource.cpp" 'FRT<=30,1' 'FRT<=60,1'
+  # Preserve the reference's separate legacy (30 FPS) and high-rate (60 FPS) profiles.
   # On a new start with an already-selected stream, reconfigure the existing
   # stream rather than changing the device or allocating a new identity.
   $source="$src/MediaSource.cpp"
@@ -222,10 +272,10 @@ if (selected && thisSelected)
             wil::com_ptr_nothrow<IMFMediaType> type;
             RETURN_IF_FAILED(desc->GetMediaTypeHandler(&handler));
             RETURN_IF_FAILED(handler->GetCurrentMediaType(&type));
-            RETURN_IF_FAILED(_streams[index]->Start(type.get()));
             wil::com_ptr_nothrow<IUnknown> unk;
             RETURN_IF_FAILED(_streams[index].copy_to(&unk));
             RETURN_IF_FAILED(_queue->QueueEventParamUnk(MEUpdatedStream,GUID_NULL,S_OK,unk.get()));
+            RETURN_IF_FAILED(_streams[index]->Start(type.get()));
         }
         else if (selected != thisSelected)
 '@
