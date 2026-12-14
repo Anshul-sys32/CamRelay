@@ -4,6 +4,8 @@
 #endif
 #include <windows.h>
 #include <string>
+#include <vector>
+#include <cstring>
 
 namespace camrelay_pipe {
 inline constexpr DWORD width=1280, height=720, bytes=width*height*4;
@@ -34,6 +36,26 @@ inline bool read(DWORD session,BYTE* dst,DWORD count) {
     }
     if(event) CloseHandle(event); CloseHandle(pipe);
     if(total!=count) { ZeroMemory(dst,count); return false; }
+    return true;
+}
+
+// Consumers choose a media type independently of the relay's input preference.
+// Only the preferred pipe is produced; resize on demand if the consumer requests
+// the other resolution. Both endpoints are local, bounded and session scoped.
+inline bool readNegotiated(DWORD session,BYTE* dst,DWORD count,std::vector<BYTE>& scratch) {
+    if(!dst||(count!=bytes&&count!=highBytes))return false;
+    if(read(session,dst,count))return true;
+    const DWORD other=count==bytes?highBytes:bytes;
+    try{scratch.resize(other);}catch(...){ZeroMemory(dst,count);return false;}
+    if(!read(session,scratch.data(),other)){ZeroMemory(dst,count);return false;}
+    const DWORD sw=other==bytes?width:highWidth,sh=other==bytes?height:highHeight;
+    const DWORD dw=count==bytes?width:highWidth,dh=count==bytes?height:highHeight;
+    for(DWORD y=0;y<dh;++y){
+        const BYTE* src=scratch.data()+size_t(y*sh/dh)*sw*4;
+        BYTE* row=dst+size_t(y)*dw*4;
+        for(DWORD x=0;x<dw;++x)
+            std::memcpy(row+x*4,src+(x*sw/dw)*4,4);
+    }
     return true;
 }
 }

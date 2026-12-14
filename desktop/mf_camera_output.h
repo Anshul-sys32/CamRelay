@@ -16,11 +16,10 @@ public:
     ~MfCameraOutput(){stop();}
     bool active()const{return camera!=nullptr;}
     bool highRateActive()const{return active()&&highRate;}
-    static bool registered(bool high=false){
-        QSettings key(high?"HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}\\InprocServer32":
-                           "HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}\\InprocServer32",QSettings::Registry64Format);
+    static bool registered(){
+        QSettings key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}\\InprocServer32",QSettings::Registry64Format);
         auto path=QFileInfo(key.value("Default").toString()).canonicalFilePath();
-        auto expected=QFileInfo(QCoreApplication::applicationDirPath()+(high?"/camrelay_mf_1080p60.dll":"/camrelay_mf_camera.dll")).canonicalFilePath();
+        auto expected=QFileInfo(QCoreApplication::applicationDirPath()+"/camrelay_mf_camera.dll").canonicalFilePath();
         return !path.isEmpty()&&!expected.isEmpty()&&path.compare(expected,Qt::CaseInsensitive)==0;
     }
     QString error()const{return lastError;}
@@ -29,7 +28,7 @@ public:
         auto fail=[this](QString step,HRESULT hr){
             lastError=QString("Windows 11 camera: %1 (0x%2). Rerun setup with DirectShow compatibility mode if needed.")
                 .arg(step).arg(quint32(hr),8,16,QChar('0'));stop();return false;};
-        if(!registered(high))return fail("source not registered",REGDB_E_CLASSNOTREG);
+        if(!registered())return fail("source not registered",REGDB_E_CLASSNOTREG);
         auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         initializedCom=SUCCEEDED(hr);
         if(FAILED(hr)&&hr!=RPC_E_CHANGED_MODE)return fail("COM initialization",hr);
@@ -43,7 +42,7 @@ public:
         if(!pipe.start(high))return fail("local frame pipe could not start",E_ACCESSDENIED);
         hr=create(MFVirtualCameraType_SoftwareCameraSource,MFVirtualCameraLifetime_Session,
             MFVirtualCameraAccess_CurrentUser,L"CamRelay Virtual Camera",
-            high?L"{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}":L"{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}",nullptr,0,&camera);
+            L"{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}",nullptr,0,&camera);
         if(FAILED(hr))return fail("create",hr);
         hr=camera->Start(nullptr);
         if(FAILED(hr))return fail("start",hr);

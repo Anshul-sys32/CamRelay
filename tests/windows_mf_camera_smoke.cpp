@@ -15,6 +15,11 @@ int main(){
     bool ok=false;
     for(int i=0;i<20&&!ok;++i){ok=camrelay_pipe::read(session,dst.data(),DWORD(dst.size()));if(!ok)Sleep(20);}
     if(!ok||src!=dst)return 2;
+    const DWORD other=high?camrelay_pipe::bytes:camrelay_pipe::highBytes;
+    std::vector<BYTE> resized(other),scratch;
+    ok=false;
+    for(int i=0;i<20&&!ok;++i){ok=camrelay_pipe::readNegotiated(session,resized.data(),other,scratch);if(!ok)Sleep(20);}
+    if(!ok||std::any_of(resized.begin(),resized.end(),[](BYTE b){return b!=123;}))return 5;
     pipe.clear();
     ok=false;
     for(int i=0;i<20&&!ok;++i){ok=camrelay_pipe::read(session,dst.data(),DWORD(dst.size()));if(!ok)Sleep(20);}

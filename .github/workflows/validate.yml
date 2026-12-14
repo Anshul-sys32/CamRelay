@@ -4,8 +4,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      publish_v015:
-        description: 'Publish v0.1.5 after validation (main only)'
+      publish_v016:
+        description: 'Publish v0.1.6 after validation (main only)'
         type: boolean
         default: false
 permissions:
@@ -57,7 +57,6 @@ jobs:
         shell: pwsh
         run: |
           ./packaging/windows/build-mf-camera.ps1 -OutputDir dist
-          ./packaging/windows/build-mf-camera.ps1 -OutputDir dist -HighRate
       - name: Bundle Windows OpenSSL runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -106,11 +105,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Installed virtual camera smoke test failed: $LASTEXITCODE" }
             if (!(Test-Path (Join-Path $target 'camrelay.ico'))) { throw "Installer icon missing" }
             if ([Environment]::OSVersion.Version.Build -ge 22000) {
-              foreach ($pair in @(@{id='{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}';dll='camrelay_mf_camera.dll'},@{id='{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}';dll='camrelay_mf_1080p60.dll'})) {
-                $key = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$($pair.id)\InprocServer32"
-                $registered = (Get-Item $key -ErrorAction Stop).GetValue('')
-                if ($registered -ne (Join-Path $target $pair.dll)) { throw "Native camera registration mismatch" }
-              }
+              $key = 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}\InprocServer32'
+              $registered = (Get-Item $key -ErrorAction Stop).GetValue('')
+              if ($registered -ne (Join-Path $target 'camrelay_mf_camera.dll')) { throw 'Native camera registration mismatch' }
+              if (Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}') { throw 'Retired native camera class still exists' }
               & build/Release/mf_camera_format_smoke.exe
               if ($LASTEXITCODE -ne 0) { throw "Native camera media type negotiation failed" }
             }
@@ -125,6 +123,39 @@ jobs:
                 if (Test-Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$id\InprocServer32") { throw 'Native camera registration remained after uninstall' }
               }
             }
+          }
+      - name: Test default native camera installation and upgrade cleanup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ([Environment]::OSVersion.Version.Build -lt 22000) { return }
+          $target = Join-Path $env:RUNNER_TEMP 'CamRelay-native-installed'
+          $setup = (Resolve-Path packages/CamRelay-Windows-x64-Setup.exe).Path
+          $old = 'HKLM:\SOFTWARE\Classes\CLSID\{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}'
+          $oldInproc = Join-Path $old 'InprocServer32'
+          $native = 'HKLM:\SOFTWARE\Classes\CLSID\{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}\InprocServer32'
+          $legacy = 'HKLM:\SOFTWARE\Classes\CLSID\{E6F5F927-8EA4-4B9D-B72C-2BE40D7D02C1}\InprocServer32'
+          # Simulate an orphaned v0.1.4 high-rate class at the known install path.
+          if (Test-Path $old) { throw 'Unexpected old camera class before fixture' }
+          New-Item -Path $oldInproc -Force | Out-Null
+          Set-Item -Path $oldInproc -Value (Join-Path $target 'camrelay_mf_1080p60.dll')
+          try {
+            $p = Start-Process -FilePath $setup -ArgumentList '/TASKS=desktopicon', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$target`"" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Native installer failed: $($p.ExitCode)" }
+            if (Test-Path $old) { throw 'Old high-rate COM class was not removed' }
+            if (Test-Path $legacy) { throw 'DirectShow registered in native mode' }
+            if (!(Test-Path $native)) { throw 'Stable native COM class missing' }
+            if (Test-Path (Join-Path $target 'camrelay_mf_1080p60.dll')) { throw 'Retired DLL installed' }
+            & build/Release/mf_camera_format_smoke.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Unified camera negotiation failed' }
+          } finally {
+            $uninstaller = Join-Path $target 'unins000.exe'
+            if (Test-Path $uninstaller) {
+              $u = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+              if ($u.ExitCode -ne 0) { throw 'Native uninstall failed' }
+              if (Test-Path $native) { throw 'Native COM class remained after uninstall' }
+            }
+            if (Test-Path $old) { Remove-Item $old -Recurse -Force }
           }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
@@ -184,8 +215,8 @@ jobs:
   publish-patch:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.5') ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_v015 == true))
+      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.6') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_v016 == true))
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -200,7 +231,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.5
+      - name: Package and publish v0.1.6
         shell: bash
         run: |
           set -euo pipefail
@@ -212,16 +243,16 @@ jobs:
           cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
           (cd release && sha256sum -- * > SHA256SUMS.txt)
           cat > /tmp/release-notes.md <<'EOF'
-          Adds About & Updates with numbered prerelease checking, SHA-256 verified Windows installer downloads, user-confirmed Setup and cache cleanup. Android can check releases, verify APK checksums and matching package/signing identity, then open the Android installer. Existing debug-signed APKs may have inconsistent signing keys across CI runs; mismatched packages are rejected and a stable signing key is needed for reliable in-place upgrades. Linux opens the release page for manual installation. Streaming must be stopped before installing. Existing camera and relay pipelines are unchanged.
+          Unifies the Windows 11 native virtual camera under the original CamRelay CLSID, advertising 720p30 and experimental 1080p60 in both RGB32 and NV12. The client selects its media type; the configured relay resolution remains the preferred input, with on-demand resizing if needed. Setup retires the v0.1.4 secondary camera class at its expected path. DirectShow compatibility and Android capture remain unchanged. Includes the About & Updates feature and Windows compiler fix; Android in-place updates still require matching signing keys. Native COM negotiation, installer cleanup and frame-pipe tests are gated by CI; actual Brave detection and sustained 1080p60 require physical testing.
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
           # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -q 'project(CamRelay VERSION 0.1.5 ' CMakeLists.txt
-          if gh release view v0.1.5 >/dev/null 2>&1; then
-            echo 'v0.1.5 already exists; refusing to replace published assets.'
+          grep -q 'project(CamRelay VERSION 0.1.6 ' CMakeLists.txt
+          if gh release view v0.1.6 >/dev/null 2>&1; then
+            echo 'v0.1.6 already exists; refusing to replace published assets.'
             exit 1
           fi
-          gh release create v0.1.5 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.5" --prerelease --notes-file /tmp/release-notes.md
+          gh release create v0.1.6 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.6" --prerelease --notes-file /tmp/release-notes.md

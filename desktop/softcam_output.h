@@ -43,10 +43,10 @@ public:
     }
     bool nativeMode()const{return !directShowRegistered()&&MfCameraOutput::registered();}
     bool registered()const{return directShowRegistered()||nativeMode();}
-    bool highRateAvailable()const{return nativeMode()&&MfCameraOutput::registered(true);}
+    bool highRateAvailable()const{return nativeMode();}
     bool highRateActive()const{return mf.highRateActive();}
     QString registrationStatus()const{
-        if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to register the selected session camera");
+        if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to activate the same camera (720p30 / 1080p60)");
         return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):
             QStringLiteral("Camera not registered for this copy. Run CamRelay Windows setup or use preview-only mode.");
     }
