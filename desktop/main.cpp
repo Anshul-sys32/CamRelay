@@ -221,6 +221,8 @@ class Window : public QWidget {
     SoftcamOutput windowsCamera;
     QCheckBox *virtualCameraEnabled=new QCheckBox("Enable CamRelay Virtual Camera");
     QComboBox *virtualCameraFormat=new QComboBox;
+    QElapsedTimer sourceRateClock,highRatePreviewClock;
+    int sourceRateFrames=0;
     QLabel *virtualCameraStatus=new QLabel;
 #endif
     QList<QAudioDevice> outputDevices,inputDevices;
@@ -286,7 +288,7 @@ class Window : public QWidget {
         generateIdentity->setEnabled(true);h264Path->setEnabled(true);browseH264->setEnabled(true);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
-        windowsCamera.stop();virtualCameraEnabled->setEnabled(true);virtualCameraFormat->setEnabled(true);
+        windowsCamera.stop();sourceRateClock.invalidate();highRatePreviewClock.invalidate();sourceRateFrames=0;virtualCameraEnabled->setEnabled(true);virtualCameraFormat->setEnabled(true);
         virtualCameraStatus->setText(windowsCamera.registrationStatus());
 #endif
         updateStatus("Stopped");
@@ -370,10 +372,26 @@ class Window : public QWidget {
     void publishFrame(const QImage &image){
         lastCameraFrame=image;
         const QImage oriented=orientedFrame(image);
-        displayFrame(oriented);
-#ifdef Q_OS_WIN
+        #ifdef Q_OS_WIN
+        // Keep the webcam at its own cadence; cap the UI preview in high-rate mode.
+        if(!windowsCamera.highRateActive()||!highRatePreviewClock.isValid()||highRatePreviewClock.elapsed()>=33){
+            displayFrame(oriented);highRatePreviewClock.start();
+        }
         windowsCamera.push(oriented);
-        if(windowsCamera.active())virtualCameraStatus->setText("Active: "+virtualCameraFormat->currentText()+"; receiving phone video");
+        if(windowsCamera.active()){
+            if(windowsCamera.highRateActive()){
+                if(!sourceRateClock.isValid()){sourceRateClock.start();sourceRateFrames=0;}
+                ++sourceRateFrames;
+                if(sourceRateClock.elapsed()>=1000){
+                    const double fps=sourceRateFrames*1000.0/sourceRateClock.elapsed();
+                    virtualCameraStatus->setText(QString("Active: 1080p60 target; source %1x%2 · %3 decoded FPS (select phone 1080p60 H.264)")
+                        .arg(image.width()).arg(image.height()).arg(fps,0,'f',1));
+                    sourceRateClock.restart();sourceRateFrames=0;
+                }
+            }else virtualCameraStatus->setText("Active: "+virtualCameraFormat->currentText()+"; receiving phone video");
+        }
+#else
+        displayFrame(oriented);
 #endif
 #ifdef Q_OS_LINUX
         if(!videoNode->text().trimmed().isEmpty()&&!virtualCamera.push(oriented)){disconnectClient();updateStatus("Virtual camera write failed");}
@@ -589,14 +607,17 @@ public:
         if(!windowsCamera.nativeMode()){
             virtualCameraFormat->addItem("1080p / 30 FPS",QSize(1920,1080));
             virtualCameraFormat->addItem("480p / 30 FPS",QSize(640,480));
+        }else if(windowsCamera.highRateAvailable()){
+            virtualCameraFormat->addItem("1080p / 60 FPS (experimental)",QSize(1920,1080));
         }
-        virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value("camera/windowsFormat",0).toInt(),virtualCameraFormat->count()-1));
+        const QString cameraFormatKey=windowsCamera.nativeMode()?"camera/windowsNativeFormat":"camera/windowsFormat";
+        virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value(cameraFormatKey,0).toInt(),virtualCameraFormat->count()-1));
         virtualCameraStatus->setWordWrap(true);virtualCameraStatus->setTextFormat(Qt::PlainText);
         virtualCameraStatus->setText(windowsCamera.registrationStatus());
         routing->addRow(virtualCameraEnabled);routing->addRow("Virtual camera format",virtualCameraFormat);
         routing->addRow("Camera status",virtualCameraStatus);
         connect(virtualCameraEnabled,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("camera/windowsEnabled",enabled);});
-        connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[](int index){QSettings().setValue("camera/windowsFormat",index);});
+        connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[cameraFormatKey](int index){QSettings().setValue(cameraFormatKey,index);});
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif

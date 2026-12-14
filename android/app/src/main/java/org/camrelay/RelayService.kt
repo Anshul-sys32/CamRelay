@@ -54,6 +54,7 @@ class RelayService : Service() {
     private val pending = AtomicReference<ModeChange?>(null)
     private var foregroundMask=0
     private var useH264=false
+    private var highRate=false
     private val writeLock = Any()
     private val mediaQueue=MediaQueue()
     @Volatile private var connectionId=0L
@@ -113,6 +114,7 @@ class RelayService : Service() {
         val token = intent?.getStringExtra("token") ?: ""
         val front = intent?.getBooleanExtra("front",false) ?: false
         useH264=intent?.getBooleanExtra("h264",false) ?: false
+        highRate=useH264&&(intent?.getBooleanExtra("highRate",false) ?: false)
         val resume = intent?.getBooleanExtra("resume",false) ?: false
         val remember = intent?.getBooleanExtra("remember",false) ?: false
         if (modes !in 1..7 || host.isBlank() || !pin.matches(Regex("[0-9a-f]{64}")) || !token.matches(Regex("[0-9a-f]{48}")) ||
@@ -358,17 +360,28 @@ class RelayService : Service() {
         val facing=if(front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         val id=manager.cameraIdList.firstOrNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING)==facing }
             ?:throw IOException("Requested camera unavailable")
-        val map=manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val characteristics=manager.getCameraCharacteristics(id)
+        val map=characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?:throw IOException("Camera output sizes unavailable")
         val sizes=(if(useH264)map.getOutputSizes(MediaCodec::class.java) else map.getOutputSizes(ImageFormat.JPEG))
             ?:throw IOException("Requested camera output unavailable")
-        val size=sizes.filter{it.width<=1280&&it.height<=720}.minByOrNull{kotlin.math.abs(it.width*it.height-640*480)}
-            ?:throw IOException("No suitable JPEG size")
-        val run=CameraRun(epoch,manager,id,size.width,size.height,useH264);cameraRun=run;run.start()
+        val fps=if(highRate)60 else 30
+        val size=if(highRate){
+            val exact=sizes.firstOrNull{it.width==1920&&it.height==1080}
+                ?:throw IOException("Selected camera does not support 1920x1080 H.264")
+            val fixed=characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.any{it.lower==60&&it.upper==60}==true
+            val duration=map.getOutputMinFrameDuration(MediaCodec::class.java,exact)
+            if(!fixed||duration<=0||duration>16_666_667L)
+                throw IOException("Selected camera cannot guarantee standard 1080p60; turn off the high-rate mode")
+            exact
+        }else sizes.filter{it.width<=1280&&it.height<=720}.minByOrNull{kotlin.math.abs(it.width*it.height-640*480)}
+            ?:throw IOException("No suitable camera size")
+        val run=CameraRun(epoch,manager,id,size.width,size.height,useH264,fps);cameraRun=run;run.start()
     }
     // A camera generation owns its own handler, reader and device. A late callback
     // can never install a camera into a newer generation.
-    private inner class CameraRun(val epoch:Int,val manager:CameraManager,val id:String,val width:Int,val height:Int,val avc:Boolean){
+    private inner class CameraRun(val epoch:Int,val manager:CameraManager,val id:String,val width:Int,val height:Int,val avc:Boolean,val fps:Int){
         private val thread=HandlerThread("CamRelay-camera").apply{start()}
         private val handler=Handler(thread.looper)
         private val closed=CountDownLatch(1)
@@ -404,7 +417,7 @@ class RelayService : Service() {
                     val target=if(avc){
                         val encoder=HardwareAvcEncoder(width,height,handler,{packet->
                             if(valid())enqueue(14,packet,epoch)
-                        },{error->captureFailure(epoch,error)})
+                        },{error->captureFailure(epoch,error)},fps=fps)
                         h264Encoder=encoder
                         encoder.surface
                     }else{
@@ -439,7 +452,10 @@ class RelayService : Service() {
                                         if(!valid()){configured.close();return}
                                         session=configured
                                         try{
-                                            val request=opened.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply{addTarget(target)}
+                                            val request=opened.createCaptureRequest(if(fps==60)CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW).apply{
+                                                addTarget(target)
+                                                if(fps==60)set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,android.util.Range(60,60))
+                                            }
                                             configured.setRepeatingRequest(request.build(),null,handler)
                                         }catch(e:Exception){captureFailure(epoch,e)}
                                     }

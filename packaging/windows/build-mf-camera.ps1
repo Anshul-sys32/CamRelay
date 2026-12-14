@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$OutputDir)
+param([Parameter(Mandatory=$true)][string]$OutputDir,[switch]$HighRate)
 $ErrorActionPreference='Stop'
 $commit='58b6d4b0e0c2c97fdffd66d23e7c8da6b89f570d'
 $root=Join-Path $env:TEMP ("camrelay-mf-"+[Guid]::NewGuid())
@@ -72,13 +72,43 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
 '@
   Replace-Exact $stream 'RETURN_IF_FAILED(sample->SetSampleTime(MFGetSystemTime()));' $timestamp
   Replace-Exact "$src/Activator.cpp" 'MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1' 'MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 0'
+  # Build a second source class with a fixed 1080p60 media type. The existing
+  # 720p30 source remains byte-for-byte equivalent apart from common pipe validation.
+  if($HighRate){
+    Replace-Exact "$src/dllmain.cpp" '0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xab' '0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xac'
+    Replace-Exact $stream '#define NUM_IMAGE_COLS 1280 // 640' '#define NUM_IMAGE_COLS 1920'
+    Replace-Exact $stream '#define NUM_IMAGE_ROWS 720' '#define NUM_IMAGE_ROWS 1080'
+    Replace-Exact $stream 'MF_MT_FRAME_RATE, 30, 1' 'MF_MT_FRAME_RATE, 60, 1'
+    Replace-Exact $stream 'NUM_IMAGE_COLS * NUM_IMAGE_ROWS * 4 * 8 * 30' 'uint64_t(NUM_IMAGE_COLS) * NUM_IMAGE_ROWS * 4 * 8 * 60'
+    Replace-Exact $stream 'NUM_IMAGE_COLS * 1.5 * NUM_IMAGE_ROWS * 8 * 30' 'NUM_IMAGE_COLS * 1.5 * NUM_IMAGE_ROWS * 8 * 60'
+    Replace-Exact $stream 'SetSampleDuration(333333)' 'SetSampleDuration(166667)'
+    Replace-Exact "$src/MediaSource.cpp" 'FRT<=30,1' 'FRT<=60,1'
+    Replace-Exact $frame 'camrelay_pipe::width*4 && size==camrelay_pipe::bytes' 'camrelay_pipe::highWidth*4 && size==camrelay_pipe::highBytes'
+    $pace=@'
+void Pace(){
+    const auto now=MFGetSystemTime();
+    if(_next>ULONGLONG(now)&&_next-ULONGLONG(now)<=200000){
+        HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,2,TIMER_MODIFY_STATE|SYNCHRONIZE);
+        if(timer){
+            LARGE_INTEGER due{};due.QuadPart=-LONGLONG(_next-ULONGLONG(now));
+            if(SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE))WaitForSingleObject(timer,20);
+            CloseHandle(timer);
+        }else Sleep(DWORD((_next-ULONGLONG(now))/10000));
+    }
+    const auto actual=ULONGLONG(MFGetSystemTime());
+    _next=actual+166667;
+}
+'@
+    Replace-Exact "$src/FrameGenerator.h" 'void Pace(){auto now=GetTickCount64();if(_next>now&&_next-now<=34)Sleep(DWORD(_next-now));_next=GetTickCount64()+33;}' $pace
+  }
   $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'
   $msbuild=& $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
   if(!$msbuild){throw 'MSBuild missing'}
   Run {nuget restore "$src/packages.config" -PackagesDirectory "$root/packages" -NonInteractive}
   $bin=Join-Path $root 'bin'
   Run {& $msbuild "$src/VCamSampleSource.vcxproj" /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:OutDir=$bin/"}
-  Copy-Item "$bin/VCamSampleSource.dll" (Join-Path $out 'camrelay_mf_camera.dll') -Force
+  $dll=if($HighRate){'camrelay_mf_1080p60.dll'}else{'camrelay_mf_camera.dll'}
+  Copy-Item "$bin/VCamSampleSource.dll" (Join-Path $out $dll) -Force
   Copy-Item "$root/LICENSE" (Join-Path $out 'CamRelay-MF-Camera-LICENSE.txt') -Force
-  "CamRelay Media Foundation source based on MIT smourier/VCamSample $commit. CPU BGRA/NV12 frames from a session-bound local pipe, unique CLSID, fixed 720p30. Source: https://github.com/smourier/VCamSample/tree/$commit" | Set-Content (Join-Path $out 'CamRelay-MF-Camera-NOTICE.txt') -Encoding utf8
+  "CamRelay Media Foundation source based on MIT smourier/VCamSample $commit. CPU BGRA/NV12 frames from a session-bound local pipe, distinct CLSIDs, fixed 720p30 and experimental 1080p60. Source: https://github.com/smourier/VCamSample/tree/$commit" | Set-Content (Join-Path $out 'CamRelay-MF-Camera-NOTICE.txt') -Encoding utf8
 }finally{if(Test-Path $root){Remove-Item -Recurse -Force $root}}

@@ -1,7 +1,7 @@
 [Setup]
 AppId=CamRelay.Native
 AppName=CamRelay
-AppVersion=0.1.3
+AppVersion=0.1.4
 AppPublisher=CamRelay
 AppPublisherURL=https://github.com/Anshul-sys32/CamRelay
 DefaultDirName={autopf}\CamRelay
@@ -22,10 +22,11 @@ CloseApplications=yes
 RestartApplications=no
 
 [Files]
-Source: "..\..\dist\*"; Excludes: "camrelay_camera.dll,camrelay_mf_camera.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\dist\*"; Excludes: "camrelay_camera.dll,camrelay_mf_camera.dll,camrelay_mf_1080p60.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\camrelay_camera.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit; Check: UseDirectShow
 Source: "..\..\dist\camrelay_camera.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not UseDirectShow
 Source: "..\..\dist\camrelay_mf_camera.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit; Check: IsWindows11
+Source: "..\..\dist\camrelay_mf_1080p60.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit; Check: IsWindows11
 
 [Tasks]
 Name: "legacycamera"; Description: "Use DirectShow compatibility camera instead of Windows 11 native camera"; Flags: unchecked; Check: IsWindows11

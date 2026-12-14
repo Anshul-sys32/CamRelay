@@ -14,7 +14,8 @@ import java.nio.ByteBuffer
  * teardown run on the camera generation's handler. JPEG is a separate mode. */
 internal class HardwareAvcEncoder(
     width:Int,height:Int,handler:Handler,
-    private val emit:(ByteArray)->Unit,private val fail:(Exception)->Unit
+    private val emit:(ByteArray)->Unit,private val fail:(Exception)->Unit,
+    fps:Int=30
 ):AutoCloseable {
     private val codec:MediaCodec
     val surface:Surface
@@ -26,16 +27,16 @@ internal class HardwareAvcEncoder(
             info.isEncoder&&info.isHardwareAccelerated&&info.supportedTypes.any{it.equals(mime,true)}&&
                 runCatching{val caps=info.getCapabilitiesForType(mime)
                     caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)&&
-                    caps.videoCapabilities.areSizeAndRateSupported(width,height,30.0)
+                    caps.videoCapabilities.areSizeAndRateSupported(width,height,fps.toDouble())
                 }.getOrDefault(false)
-        }?.name?:throw IOException("No suitable hardware H.264 encoder; select JPEG")
+        }?.name?:throw IOException("No hardware H.264 encoder supports ${width}x${height} at ${fps} FPS; choose a lower video mode")
         codec=MediaCodec.createByCodecName(name)
         var created:Surface?=null
         try{
             val format=MediaFormat.createVideoFormat(mime,width,height).apply{
                 setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE,1_500_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE,30)
+                setInteger(MediaFormat.KEY_BIT_RATE,if(fps==60)10_000_000 else 1_500_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE,fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1)
                 setInteger(MediaFormat.KEY_PROFILE,MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                 setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)

@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var inSettings=false
     private val qrRequest=31
     private lateinit var h264: Switch
+    private lateinit var highRate: Switch
     private fun refreshPairingButtons() {
         val available=!RelayService.active && PairingStore.load(this)!=null
         savedButton.isEnabled=available
@@ -81,6 +82,7 @@ class MainActivity : Activity() {
             updateTarget()
             scanQr.isEnabled = !active
             h264.isEnabled=!active
+            highRate.isEnabled=!active&&h264.isChecked
             host.isEnabled=!active;pin.isEnabled=!active;token.isEnabled=!active;remember.isEnabled=!active
             val changing=RelayService.switching
             if((lastActive!=active&&active)||(lastSwitching&&!changing&&active)){
@@ -248,6 +250,10 @@ class MainActivity : Activity() {
         val video=card(preferences)
         h264=switchControl("Experimental hardware H.264",false);video.addBlock(h264)
         video.addBlock(label("Requires a compatible hardware encoder and PC decoder. Leave off for JPEG.",13f,false,muted),6)
+        highRate=switchControl("1080p / 60 FPS (experimental)",false).apply{isEnabled=false}
+        video.addBlock(highRate,6)
+        video.addBlock(label("Requires hardware H.264, a camera supporting fixed 60 FPS at 1080p, and the matching Windows camera mode. Unsupported hardware reports an error instead of silently lowering quality.",13f,false,muted),6)
+        h264.setOnCheckedChangeListener{_,enabled->if(!enabled)highRate.isChecked=false;highRate.isEnabled=enabled&&!RelayService.active}
         section(preferences,"Advanced connection","Manual pairing if QR scanning or discovery fails.")
         val manual=card(preferences)
         advancedToggle=actionButton("Show manual connection"){
@@ -331,6 +337,7 @@ class MainActivity : Activity() {
             putExtra("resume",saved!=null&&saved.token==supplied&&saved.pin==verifiedPin)
             putExtra("remember",remember.isChecked)
             putExtra("h264",h264.isChecked)
+            putExtra("highRate",h264.isChecked&&highRate.isChecked)
         }
         try { startForegroundService(intent) }
         catch (e: Exception) { Toast.makeText(this, "Unable to start service: ${e.message}", Toast.LENGTH_LONG).show() }

@@ -43,8 +43,10 @@ public:
     }
     bool nativeMode()const{return !directShowRegistered()&&MfCameraOutput::registered();}
     bool registered()const{return directShowRegistered()||nativeMode();}
+    bool highRateAvailable()const{return nativeMode()&&MfCameraOutput::registered(true);}
+    bool highRateActive()const{return mf.highRateActive();}
     QString registrationStatus()const{
-        if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to register the session camera (720p30)");
+        if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to register the selected session camera");
         return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):
             QStringLiteral("Camera not registered for this copy. Run CamRelay Windows setup or use preview-only mode.");
     }
@@ -58,7 +60,11 @@ public:
     bool start(const QSize &size){
         stop();lastError.clear();
         if(!registered()){lastError=registrationStatus();return false;}
-        if(nativeMode()){if(mf.start())return true;lastError=mf.error();return false;}
+        if(nativeMode()){
+            const bool high=size==QSize(1920,1080);
+            if(size!=QSize(1280,720)&&!high){lastError="Invalid native camera format";return false;}
+            if(mf.start(high))return true;lastError=mf.error();return false;
+        }
         if(size!=QSize(640,480)&&size!=QSize(1280,720)&&size!=QSize(1920,1080)){
             lastError="Invalid virtual camera dimensions";return false;
         }
