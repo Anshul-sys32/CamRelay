@@ -152,3 +152,7 @@ The native Windows camera keeps its original CLSID and uses one resolution-indep
 ### Native source lifecycle correction (v0.1.8)
 
 The Media Foundation lifecycle follows the official Windows-Camera VirtualCamera reference (https://github.com/microsoft/Windows-Camera/tree/master/Samples/VirtualCamera). The source initializes at activation, advertises stream attributes on its descriptor, uses the documented allocator interface, retains separate legacy/high-rate profiles, and does not hold a source/stream lock while waiting for an event. The installed source test now requests a 720p NV12 sample directly. CI does not validate actual browser capture in a user session. No Edge, external diagnostics, or phone/network pipeline changes are required.
+
+### Native diagnostics (v0.1.9)
+
+Broker peer session checks use GetNamedPipeClientSessionId and GetNamedPipeServerSessionId instead of requiring access to the peer process. The original local-only ACL and session match checks remain. Diagnostics distinguish pipe connections from valid frame requests. Release builds emit targeted lifecycle markers through the existing VCamSample ETW provider `{964d4572-adb9-4f3a-8170-fcbecec27467}`; capture using administrator logman and tracerpt, without additional tools. These markers do not log video payloads. The in-process COM smoke test is not a physical Frame Server/Brave test.

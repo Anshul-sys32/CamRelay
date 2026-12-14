@@ -15,6 +15,11 @@ try{
   Run {git -C $root checkout --detach FETCH_HEAD}
   if((git -C $root rev-parse HEAD).Trim() -ne $commit){throw 'Wrong VCamSample revision'}
   $src=Join-Path $root 'VCamSampleSource'
+  # Explicit release-safe lifecycle markers, using VCamSample's existing ETW provider.
+  # No video contents, command lines or arbitrary system paths in diagnostic events.
+  Replace-Exact "$src/dllmain.cpp" 'WINTRACE(L"DllGetClassObject rclsid:%s riid:%s", GUID_ToStringW(rclsid).c_str(), GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay 0.1.9: DllGetClassObject pid=%u",GetCurrentProcessId());'
+  Replace-Exact "$src/dllmain.cpp" 'RETURN_IF_FAILED(vcam->Initialize());' 'WinTraceFormat(4,0,L"CamRelay: CreateInstance"); RETURN_IF_FAILED(vcam->Initialize());'
+  Replace-Exact "$src/Activator.cpp" 'WINTRACE(L"Activator::ActivateObject ''%s''", GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay: ActivateObject");'
   Copy-Item (Join-Path $PSScriptRoot '../../native/windows/camrelay_pipe.h') (Join-Path $src 'CamRelayPipe.h')
   Replace-Exact "$src/dllmain.cpp" '0x3cad447d,0xf283,0x4af4,{0xa3,0xb2,0x6f,0x53,0x63,0x30,0x9f,0x52}' '0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xab}'
   Replace-Exact "$src/Activator.cpp" '#include "Activator.h"' ('#include "Activator.h"'+[Environment]::NewLine+'#include "CamRelayPipe.h"')
@@ -28,13 +33,14 @@ try{
         _source=std::move(source);
     }
     const auto route=camrelay_pipe::resolve(pid);
+    WinTraceFormat(4,0,L"CamRelay: activation route clientPid=%u session=%u method=%u",pid,route.session,route.method);
     RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::sessionAttribute,route.session));
     RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::routeAttribute,route.method));
 '@
   $query='RETURN_IF_FAILED_MSG(_source->QueryInterface(riid, ppv), "Activator::ActivateObject failed on IID %s", GUID_ToStringW(riid).c_str());'
   Replace-Exact "$src/Activator.cpp" $query ($activate+[Environment]::NewLine+$query)
   Replace-Exact "$src/FrameGenerator.h" 'class FrameGenerator' ('#include "CamRelayPipe.h"'+[Environment]::NewLine+'class FrameGenerator')
-  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('camrelay_pipe::Route _route; camrelay_pipe::Reader _reader; ULONGLONG _next=0; UINT _rate=30; bool _readOk=false; UINT _width;')
+  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('camrelay_pipe::Route _route; camrelay_pipe::Reader _reader; ULONGLONG _next=0; UINT _rate=30; bool _readOk=false; DWORD _lastReadError=0xffffffff; DWORD _lastReadSession=0xffffffff; UINT _width;')
   $methods=@'
 void SetRoute(DWORD session,DWORD method){_route={session,method};}
 void Report(DWORD result,DWORD error=0){
@@ -73,6 +79,10 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
         RETURN_IF_FAILED(writeLock->GetDataPointer(&size,&data));
         _readOk=_reader.read(_route,_width,_height,stride,size,_rate,
             format==MFVideoFormat_NV12?camrelay_pipe::fmtNv12:camrelay_pipe::fmtRgb,data);
+        if(_lastReadError!=_reader.lastError||_lastReadSession!=_route.session){
+            _lastReadError=_reader.lastError;_lastReadSession=_route.session;
+            WinTraceFormat(4,0,L"CamRelay: broker read ok=%u session=%u route=%u win32=%u",UINT(_readOk),_route.session,_route.method,_reader.lastError);
+        }
     }
 
 '@
@@ -117,6 +127,10 @@ RETURN_IF_FAILED_MSG(MFCreateStreamDescriptor(_index, (DWORD)types.size(), types
     RETURN_IF_FAILED(_descriptor->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES,MFFrameSourceTypes::MFFrameSourceTypes_Color));
 '@
   Replace-Exact $stream 'RETURN_IF_FAILED_MSG(MFCreateStreamDescriptor(_index, (DWORD)types.size(), types.get(), &_descriptor), "MFCreateStreamDescriptor failed");' $descriptor
+  # Entry markers before frame requests or allocator calls, even when no broker is reachable.
+  Replace-Exact "$src/MediaSource.cpp" 'WINTRACE(L"MediaSource::Start pPresentationDescriptor:%p pguidTimeFormat:%p pvarStartPosition:%p", pPresentationDescriptor, pguidTimeFormat, pvarStartPosition);' 'WinTraceFormat(4,0,L"CamRelay: MediaSource Start");'
+  Replace-Exact "$src/MediaSource.cpp" 'WINTRACE(L"MediaSource::SetDefaultAllocator dwOutputStreamID:%u pAllocator:%p", dwOutputStreamID, pAllocator);' 'WinTraceFormat(4,0,L"CamRelay: SetDefaultAllocator stream=%u",dwOutputStreamID);'
+  Replace-Exact $stream '//WINTRACE(L"MediaStream::RequestSample pToken:%p", pToken);' 'static thread_local ULONGLONG lastTrace=0;const auto traceNow=GetTickCount64();if(!lastTrace||traceNow-lastTrace>=2000){lastTrace=traceNow;WinTraceFormat(4,0,L"CamRelay: RequestSample");}'
   $timestamp=@'
     wil::com_ptr_nothrow<IMFAttributes> attrs;
     UINT32 session=0,method=0;
@@ -174,6 +188,7 @@ auto types = wil::make_unique_cotaskmem_array<wil::com_ptr_nothrow<IMFMediaType>
 HRESULT MediaStream::Start(IMFMediaType* type)
 {
     winrt::slim_lock_guard lock(_lock);
+    WinTraceFormat(4,0,L"CamRelay: stream Start allocator=%u state=%u",UINT(bool(_allocator)),UINT(_state));
     RETURN_HR_IF(MF_E_SHUTDOWN,!_queue||!_allocator||!_descriptor);
     wil::com_ptr_nothrow<IMFMediaTypeHandler> handler;
     RETURN_IF_FAILED(_descriptor->GetMediaTypeHandler(&handler));
@@ -208,6 +223,7 @@ HRESULT MediaStream::Start(IMFMediaType* type)
     _generator.SetRate(n);
     RETURN_IF_FAILED(_generator.EnsureRenderTarget(w,h));
     RETURN_IF_FAILED(_allocator->InitializeSampleAllocator(10,selected.get()));
+    WinTraceFormat(4,0,L"CamRelay: allocator ready %ux%u %u FPS",w,h,n);
     _activeType=selected;
     _state=MF_STREAM_STATE_RUNNING;
     return _queue->QueueEventParamVar(MEStreamStarted,GUID_NULL,S_OK,nullptr);

@@ -4,8 +4,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      publish_v018:
-        description: 'Publish v0.1.8 after validation (main only)'
+      publish_v019:
+        description: 'Publish v0.1.9 after validation (main only)'
         type: boolean
         default: false
 permissions:
@@ -215,8 +215,8 @@ jobs:
   publish-patch:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.8') ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_v018 == true))
+      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.9') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_v019 == true))
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -231,7 +231,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.8
+      - name: Package and publish v0.1.9
         shell: bash
         run: |
           set -euo pipefail
@@ -243,16 +243,16 @@ jobs:
           cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
           (cd release && sha256sum -- * > SHA256SUMS.txt)
           cat > /tmp/release-notes.md <<'EOF'
-          Aligns the existing native camera source lifecycle with the Microsoft Windows-Camera reference: defer source initialization until activation attributes arrive, propagate stream initialization failures, avoid blocking event-queue locks, expose stream descriptor attributes, prefer NV12, preserve legacy and high-frame-rate profiles and accept the documented sample allocator interface. The installed COM smoke test now starts the media source and requests a real sample, rather than only enumerating formats. Preserves the stable CLSID, frame broker, runtime preferred-quality settings and About & Updates. CI's in-process sample test does not prove actual Frame Server or Brave output; physical verification is still required.
+          Replaces permission-sensitive peer process session lookups with the native named-pipe session APIs, keeping session validation and restricted access intact. Separately counts connections before protocol authorization and enables targeted release-build ETW lifecycle markers for COM activation, stream start, allocator and first or changed broker read status. Existing virtual camera identity, quality negotiation and live preferred-quality controls remain unchanged. The cause of the user's zero-request condition is not yet verified on the physical system.
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
           # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -q 'project(CamRelay VERSION 0.1.8 ' CMakeLists.txt
-          if gh release view v0.1.8 >/dev/null 2>&1; then
-            echo 'v0.1.8 already exists; refusing to replace published assets.'
+          grep -q 'project(CamRelay VERSION 0.1.9 ' CMakeLists.txt
+          if gh release view v0.1.9 >/dev/null 2>&1; then
+            echo 'v0.1.9 already exists; refusing to replace published assets.'
             exit 1
           fi
-          gh release create v0.1.8 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.8" --prerelease --notes-file /tmp/release-notes.md
+          gh release create v0.1.9 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.9" --prerelease --notes-file /tmp/release-notes.md

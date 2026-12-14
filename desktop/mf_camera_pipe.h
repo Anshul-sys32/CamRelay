@@ -13,7 +13,7 @@ public:
     struct Stats{
         DWORD session=0,route=0,clientPid=0,clientSession=0,w=0,h=0,fps=0,format=0;
         DWORD error=0,sourceError=0,sourceResult=0;
-        ULONGLONG published=0,requests=0,transferred=0,delivered=0,freshDelivered=0,lastRequest=0,lastFrame=0;
+        ULONGLONG published=0,connections=0,requests=0,transferred=0,delivered=0,freshDelivered=0,lastRequest=0,lastFrame=0;
     };
 private:
     HANDLE pipe=INVALID_HANDLE_VALUE,stopEvent=nullptr;
@@ -49,11 +49,19 @@ private:
                 if(WaitForSingleObject(stopEvent,5)==WAIT_OBJECT_0)break;
                 continue;
             }
-            ULONG pid=0;DWORD clientSession=0,e=0;
+            ULONG pid=0,clientSession=0xffffffff;DWORD e=0;
             camrelay_pipe::Request request;
             const auto deadline=GetTickCount64()+100;
-            const bool authorized=GetNamedPipeClientProcessId(pipe,&pid)&&ProcessIdToSessionId(pid,&clientSession)&&
-                (clientSession==0||clientSession==session);
+            // Session information comes from the connected pipe itself, not
+            // process handles across Windows service security boundaries.
+            GetNamedPipeClientProcessId(pipe,&pid); // diagnostics only
+            const bool queried=GetNamedPipeClientSessionId(pipe,&clientSession)!=FALSE;
+            const DWORD sessionError=queried?ERROR_SUCCESS:GetLastError();
+            const bool authorized=queried&&(clientSession==0||clientSession==session);
+            {
+                std::lock_guard<std::mutex> lock(statsGate);
+                stats.connections++;stats.clientPid=pid;stats.clientSession=clientSession;
+            }
             if(authorized&&camrelay_pipe::transfer(pipe,false,&request,sizeof(request),deadline,stopEvent,&e)&&
                camrelay_pipe::valid(request,session)&&
                (request.route!=camrelay_pipe::routeConsole||clientSession==0)){
@@ -80,7 +88,7 @@ private:
                     char ignored=0;DWORD unused=0;
                     camrelay_pipe::transfer(pipe,false,&ignored,1,GetTickCount64()+5,stopEvent,&unused);
                 }else error(e);
-            }else error(authorized?(e?e:ERROR_INVALID_DATA):ERROR_ACCESS_DENIED);
+            }else error(authorized?(e?e:ERROR_INVALID_DATA):(sessionError?sessionError:ERROR_ACCESS_DENIED));
             DisconnectNamedPipe(pipe);
         }
     }

@@ -651,11 +651,11 @@ public:
                 s.sourceResult==camrelay_pipe::resultReadFailed?"Native source read failed":
                 s.sourceResult==camrelay_pipe::resultConvertFailed?"Native sample conversion failed":
                 s.sourceResult==camrelay_pipe::resultQueueFailed?"Native sample queue failed":"Waiting for first acknowledged sample";
-            virtualCameraDiagnostics->setText(QString("%1\nBroker session %2 · reader PID %3 / session %4 · %5\nNegotiated %6×%7 @ %8 FPS (%9)\nPublished %10 FPS · queued %11 FPS · fresh queued %12 FPS\nRequests %13 · transfers %14 · acknowledged samples %15\nBroker Win32 error %16 · source error 0x%17")
+            virtualCameraDiagnostics->setText(QString("%1\nBroker session %2 · reader PID %3 / session %4 · %5\nNegotiated %6×%7 @ %8 FPS (%9)\nPublished %10 FPS · queued %11 FPS · fresh queued %12 FPS\nConnections %13 · requests %14 · transfers %15 · acknowledged samples %16\nBroker Win32 error %17 · source error 0x%18")
                 .arg(state).arg(s.session).arg(s.clientPid).arg(s.clientSession).arg(route)
                 .arg(s.w).arg(s.h).arg(s.fps).arg(s.format==camrelay_pipe::fmtNv12?"NV12":s.format==camrelay_pipe::fmtRgb?"RGB32":"none")
                 .arg(input,0,'f',1).arg(output,0,'f',1).arg(live,0,'f',1)
-                .arg(s.requests).arg(s.transferred).arg(s.delivered).arg(s.error).arg(s.sourceError,8,16,QChar('0')));
+                .arg(s.connections).arg(s.requests).arg(s.transferred).arg(s.delivered).arg(s.error).arg(s.sourceError,8,16,QChar('0')));
         });
         cameraStatsTimer.start(1000);
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});

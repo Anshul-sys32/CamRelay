@@ -40,7 +40,7 @@ int main(){
     if(!check(1920,1080,231,true)||!check(1280,720,231,true))return 3;
     broker.clear();if(!check(1280,720,0,false))return 4;
     const auto stats=broker.snapshot();
-    if(stats.published!=2||stats.requests<5||stats.delivered<4||stats.freshDelivered<4)return 5;
+    if(stats.published!=2||stats.connections<5||stats.requests<5||stats.delivered<4||stats.freshDelivered<4)return 5;
     broker.stop();
     std::vector<BYTE> dst(camrelay_pipe::bytes);
     if(reader.read(route,1280,720,5120,DWORD(dst.size()),30,camrelay_pipe::fmtRgb,dst.data()))return 6;

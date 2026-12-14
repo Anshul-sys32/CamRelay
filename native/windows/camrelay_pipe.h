@@ -130,8 +130,11 @@ public:
             Sleep(1);
         }while(GetTickCount64()<connectDeadline);
         if(pipe==INVALID_HANDLE_VALUE){report(resultReadFailed,lastError);return false;}
-        ULONG pid=0;DWORD serverSession=0;
-        if(!GetNamedPipeServerProcessId(pipe,&pid)||!ProcessIdToSessionId(pid,&serverSession)||serverSession!=route.session){
+        ULONG serverSession=0;
+        if(!GetNamedPipeServerSessionId(pipe,&serverSession)){
+            lastError=GetLastError();CloseHandle(pipe);report(resultReadFailed,lastError);return false;
+        }
+        if(serverSession!=route.session){
             CloseHandle(pipe);lastError=ERROR_ACCESS_DENIED;report(resultReadFailed,lastError);return false;
         }
         Request q;q.session=route.session;q.route=route.method;q.w=w;q.h=h;q.fps=fps;q.format=format;
