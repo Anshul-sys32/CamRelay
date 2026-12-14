@@ -50,7 +50,9 @@ jobs:
       - name: Build Windows 11 Media Foundation camera source
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/windows/build-mf-camera.ps1 -OutputDir dist
+        run: |
+          ./packaging/windows/build-mf-camera.ps1 -OutputDir dist
+          ./packaging/windows/build-mf-camera.ps1 -OutputDir dist -HighRate
       - name: Bundle Windows OpenSSL runtime
         if: runner.os == 'Windows'
         shell: pwsh
@@ -98,6 +100,15 @@ jobs:
             & build/Release/camera_smoke.exe (Join-Path $target 'camrelay_camera.dll')
             if ($LASTEXITCODE -ne 0) { throw "Installed virtual camera smoke test failed: $LASTEXITCODE" }
             if (!(Test-Path (Join-Path $target 'camrelay.ico'))) { throw "Installer icon missing" }
+            if ([Environment]::OSVersion.Version.Build -ge 22000) {
+              foreach ($pair in @(@{id='{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}';dll='camrelay_mf_camera.dll'},@{id='{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}';dll='camrelay_mf_1080p60.dll'})) {
+                $key = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$($pair.id)\InprocServer32"
+                $registered = (Get-Item $key -ErrorAction Stop).GetValue('')
+                if ($registered -ne (Join-Path $target $pair.dll)) { throw "Native camera registration mismatch" }
+              }
+              & build/Release/mf_camera_format_smoke.exe
+              if ($LASTEXITCODE -ne 0) { throw "Native camera media type negotiation failed" }
+            }
           } finally {
             $uninstaller = Join-Path $target 'unins000.exe'
             if (Test-Path $uninstaller) {
@@ -105,6 +116,9 @@ jobs:
               if ($u.ExitCode -ne 0) { throw 'Uninstall failed' }
               if (Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{E6F5F927-8EA4-4B9D-B72C-2BE40D7D02C1}\InprocServer32') { throw 'Camera registration remained after uninstall' }
               if (Test-Path 'Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\Instance\CamRelay Virtual Camera') { throw 'Camera category entry remained after uninstall' }
+              foreach ($id in @('{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}','{D06172CE-4D47-45AD-8E50-7C59C0DA55AC}')) {
+                if (Test-Path "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\CLSID\$id\InprocServer32") { throw 'Native camera registration remained after uninstall' }
+              }
             }
           }
       - uses: actions/upload-artifact@v4
@@ -164,8 +178,8 @@ jobs:
 
   publish-patch:
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/release/camrelay-0.1.3' &&
-      github.event.head_commit.message == 'release: CamRelay v0.1.3 Windows 11 native camera'
+      github.event_name == 'push' && github.ref == 'refs/heads/release/camrelay-0.1.4' &&
+      github.event.head_commit.message == 'release: CamRelay v0.1.4 experimental 1080p60'
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -180,7 +194,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.3
+      - name: Package and publish v0.1.4
         shell: bash
         run: |
           set -euo pipefail
@@ -192,12 +206,12 @@ jobs:
           cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
           (cd release && sha256sum -- * > SHA256SUMS.txt)
           cat > /tmp/release-notes.md <<'EOF'
-          Experimental Windows 11 native Media Foundation virtual camera at 720p30, session-lifetime registration and local frame transport. Windows 10 or the installer compatibility task retains DirectShow with its existing formats. Native source uses a pinned MIT sample. CI builds the source and validates the frame pipe and legacy installer; Windows 11 Frame Server and real Brave/Chrome capture require physical validation. If native capture fails, rerun Setup selecting DirectShow compatibility mode.
+          Experimental 1080p60 option for the Windows 11 native camera, with the matching Android hardware H.264 capture preset (10 Mbps target). Camera2 requires 1920x1080, a fixed 60 FPS AE range, adequate output frame duration, and a compatible hardware encoder. The desktop still requires the trusted OpenH264 2.7.0 decoder. Original 720p30 and DirectShow modes are retained. Only the selected camera source is started. CI checks both frame-pipe sizes and installer registration; physical 1080p60 throughput, thermals, browser negotiation and unique frame delivery still require testing. The desktop reports measured incoming decoded FPS rather than claiming sustained 60 FPS.
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
           # Promote only the exact tested candidate, never overwrite intervening main changes.
           git fetch origin main
-          test "$(git rev-parse origin/main)" = '6221c4f13f236f4c2b6a402e21d55668cdeb7b11'
+          test "$(git rev-parse origin/main)" = 'bae0cb04baa909604100dc8ad607fbfaa0bee365'
           git push origin "$GITHUB_SHA:refs/heads/main"
-          gh release create v0.1.3 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.3" --prerelease --notes-file /tmp/release-notes.md
+          gh release create v0.1.4 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.4" --prerelease --notes-file /tmp/release-notes.md

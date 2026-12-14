@@ -14,6 +14,7 @@ class MfCameraPipe {
     HANDLE pipe=INVALID_HANDLE_VALUE, stopEvent=nullptr;
     std::thread worker;
     std::mutex gate;
+    DWORD frameWidth=camrelay_pipe::width,frameHeight=camrelay_pipe::height,frameBytes=camrelay_pipe::bytes;
     std::vector<BYTE> latest=std::vector<BYTE>(camrelay_pipe::bytes,0);
     std::chrono::steady_clock::time_point updated{};
     bool wait(OVERLAPPED& io,DWORD timeout,DWORD& n) {
@@ -25,7 +26,7 @@ class MfCameraPipe {
     void run() {
         HANDLE event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
         if(!event) return;
-        std::vector<BYTE> snapshot(camrelay_pipe::bytes);
+        std::vector<BYTE> snapshot(frameBytes);
         while(WaitForSingleObject(stopEvent,0)!=WAIT_OBJECT_0) {
             OVERLAPPED io{}; io.hEvent=event; ResetEvent(event);
             BOOL connected=ConnectNamedPipe(pipe,&io);
@@ -53,8 +54,12 @@ class MfCameraPipe {
     }
 public:
     ~MfCameraPipe(){stop();}
-    bool start() {
+    bool start(bool high=false) {
         stop();
+        frameWidth=high?camrelay_pipe::highWidth:camrelay_pipe::width;
+        frameHeight=high?camrelay_pipe::highHeight:camrelay_pipe::height;
+        frameBytes=frameWidth*frameHeight*4;
+        latest.assign(frameBytes,0);
         DWORD session=0; if(!ProcessIdToSessionId(GetCurrentProcessId(),&session)||!session) return false;
         HANDLE token=nullptr; DWORD n=0;
         if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
@@ -69,7 +74,7 @@ public:
         PSECURITY_DESCRIPTOR sd=nullptr;
         if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr)) return false;
         SECURITY_ATTRIBUTES sa{sizeof(sa),sd,FALSE};
-        pipe=CreateNamedPipeW(camrelay_pipe::name(session).c_str(),
+        pipe=CreateNamedPipeW(camrelay_pipe::name(session,frameBytes).c_str(),
             PIPE_ACCESS_OUTBOUND|FILE_FLAG_OVERLAPPED|FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,65536,0,100,&sa);
         LocalFree(sd);
@@ -81,10 +86,10 @@ public:
     }
     void clear(){std::lock_guard<std::mutex> lock(gate);std::fill(latest.begin(),latest.end(),0);updated={};}
     void push(const BYTE* src,DWORD stride) {
-        if(!src||stride<camrelay_pipe::width*4)return;
+        if(!src||stride<frameWidth*4)return;
         std::lock_guard<std::mutex> lock(gate);
-        for(DWORD y=0;y<camrelay_pipe::height;++y)
-            memcpy(latest.data()+y*camrelay_pipe::width*4,src+y*stride,camrelay_pipe::width*4);
+        for(DWORD y=0;y<frameHeight;++y)
+            memcpy(latest.data()+y*frameWidth*4,src+y*stride,frameWidth*4);
         updated=std::chrono::steady_clock::now();
     }
     void stop() {
