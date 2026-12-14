@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_v014:
+        description: 'Publish v0.1.4 after validation (main only)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -178,8 +183,9 @@ jobs:
 
   publish-patch:
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/release/camrelay-0.1.4' &&
-      github.event.head_commit.message == 'release: CamRelay v0.1.4 experimental 1080p60'
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.4') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_v014 == true))
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -210,8 +216,12 @@ jobs:
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
-          # Promote only the exact tested candidate, never overwrite intervening main changes.
+          # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
-          test "$(git rev-parse origin/main)" = 'bae0cb04baa909604100dc8ad607fbfaa0bee365'
-          git push origin "$GITHUB_SHA:refs/heads/main"
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          grep -q 'project(CamRelay VERSION 0.1.4 ' CMakeLists.txt
+          if gh release view v0.1.4 >/dev/null 2>&1; then
+            echo 'v0.1.4 already exists; refusing to replace published assets.'
+            exit 1
+          fi
           gh release create v0.1.4 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.4" --prerelease --notes-file /tmp/release-notes.md
