@@ -58,6 +58,57 @@ class MainActivity : Activity() {
     private val qrRequest=31
     private lateinit var h264: Switch
     private lateinit var highRate: Switch
+    private lateinit var updateStatus:TextView
+    private lateinit var checkUpdate:Button
+    private lateinit var applyUpdate:Button
+    private var updateBusy=false
+    private var updateRelease:ReleaseUpdater.Release?=null
+    private var updateReady=false
+    private val installedVersion:String get()=packageManager.getPackageInfo(packageName,0).versionName?:"0.0.0"
+    private fun updateUi(text:String){
+        if(isFinishing||isDestroyed)return
+        updateStatus.text=text
+        checkUpdate.isEnabled=!updateBusy
+        applyUpdate.isEnabled=!updateBusy&&!RelayService.active&&(updateRelease!=null||updateReady)
+        applyUpdate.text=if(updateReady)"Install update" else "Download update"
+    }
+    private fun runUpdateWork(task:()->Unit){
+        Thread({
+            try{task()}catch(e:Exception){runOnUiThread{
+                updateBusy=false;updateReady=false;updateUi(e.message?:"Update failed")
+            }}
+        },"CamRelay-update").start()
+    }
+    private fun checkForUpdate(){
+        if(updateBusy)return
+        updateBusy=true;updateReady=false;updateRelease=null;updateUi("Checking GitHub releases…")
+        val current=installedVersion
+        runUpdateWork{
+            val release=ReleaseUpdater.check(current)
+            runOnUiThread{
+                updateBusy=false;updateRelease=release
+                updateUi(if(release==null)"You're up to date." else "Update available: "+release.tag+" (experimental release)")
+            }
+        }
+    }
+    private fun downloadOrInstallUpdate(){
+        if(updateBusy||RelayService.active)return
+        if(updateReady){
+            try{
+                val launched=ReleaseUpdater.install(this)
+                updateUi(if(launched)"Confirm installation in Android. Reopen CamRelay after updating." else "Allow installs from CamRelay, return here, then tap Install update.")
+            }catch(e:Exception){updateUi(e.message?:"Unable to open Android installer")}
+            return
+        }
+        val release=updateRelease?:return
+        updateBusy=true;updateUi("Downloading "+release.tag+"…")
+        runUpdateWork{
+            ReleaseUpdater.download(this,release){percent->runOnUiThread{updateUi("Downloading "+release.tag+" · "+percent+"%")}}
+            runOnUiThread{
+                updateBusy=false;updateReady=true;updateUi("APK verified. Tap Install update to open Android's installer.")
+            }
+        }
+    }
     private fun refreshPairingButtons() {
         val available=!RelayService.active && PairingStore.load(this)!=null
         savedButton.isEnabled=available
@@ -83,6 +134,7 @@ class MainActivity : Activity() {
             scanQr.isEnabled = !active
             h264.isEnabled=!active
             highRate.isEnabled=!active&&h264.isChecked
+            if(::applyUpdate.isInitialized)applyUpdate.isEnabled=!updateBusy&&!active&&(updateRelease!=null||updateReady)
             host.isEnabled=!active;pin.isEnabled=!active;token.isEnabled=!active;remember.isEnabled=!active
             val changing=RelayService.switching
             if((lastActive!=active&&active)||(lastSwitching&&!changing&&active)){
@@ -279,10 +331,16 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s:Editable?){}
         }
         listOf(host,pin,token).forEach{it.addTextChangedListener(watcher)}
-        section(preferences,"About")
+        section(preferences,"About & Updates")
         val about=card(preferences)
-        about.addBlock(label("CamRelay",17f,true))
+        about.addBlock(label("CamRelay "+installedVersion,17f,true))
         about.addBlock(label("Developed by Anshul Chauhan",13f,false,muted),6)
+        updateStatus=label("Check for a newer release.",13f,false,muted)
+        about.addBlock(updateStatus,8)
+        checkUpdate=actionButton("Check for updates"){checkForUpdate()};about.addBlock(checkUpdate,8)
+        applyUpdate=actionButton("Download update"){downloadOrInstallUpdate()}.apply{isEnabled=false}
+        about.addBlock(applyUpdate,8)
+        runCatching{ReleaseUpdater.cleanup(this)}
         about.addBlock(actionButton("GitHub · Anshul-sys32"){ try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/Anshul-sys32"))) }
                 catch (_: android.content.ActivityNotFoundException) { Toast.makeText(this, "GitHub: https://github.com/Anshul-sys32", Toast.LENGTH_LONG).show() } },10)
         about.addBlock(actionButton("Buy me a coffee"){ try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://support.anshulchauhan405405.workers.dev/"))) }

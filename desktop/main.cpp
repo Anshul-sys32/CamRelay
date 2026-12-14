@@ -10,6 +10,7 @@
 #include "opus_codec.h"
 #include "h264_decoder.h"
 #include "identity.h"
+#include "release_update.h"
 #ifdef Q_OS_WIN
 #include "wasapi_loopback.h"
 #include "softcam_output.h"
@@ -657,14 +658,20 @@ public:
         };
         auto *home=navButton("Overview",0);navButton("Media devices",1);navButton("Security",2);home->setChecked(true);
         nav->addStretch();
-        auto *developer=new QPushButton("About CamRelay");role(developer,"nav");
+        auto *developer=new QPushButton("About & Updates");role(developer,"nav");
         nav->addWidget(developer);
         connect(developer,&QPushButton::clicked,this,[this]{
             QMessageBox dialog(this);dialog.setWindowTitle("About CamRelay");dialog.setTextFormat(Qt::PlainText);
-            dialog.setText("CamRelay\nNative local media relay\n\nDeveloper: Anshul Chauhan\nGitHub: Anshul-sys32");
+            dialog.setText("CamRelay "+QString(CAMRELAY_VERSION)+"\nNative local media relay\n\nDeveloper: Anshul Chauhan\nGitHub: Anshul-sys32");
+            auto *updates=dialog.addButton("Check for updates",QMessageBox::ActionRole);
             auto *profile=dialog.addButton("Open GitHub profile",QMessageBox::ActionRole);
             auto *support=dialog.addButton("Buy me a coffee",QMessageBox::ActionRole);
             dialog.addButton(QMessageBox::Close);dialog.exec();
+            if(dialog.clickedButton()==updates){
+                camrelay_update::Dialog updater(this,[this]{return listener.isListening();});
+                updater.exec();
+                if(updater.launched()){quitting=true;stopAll();QApplication::quit();}
+            }
             if(dialog.clickedButton()==profile&&!QDesktopServices::openUrl(QUrl("https://github.com/Anshul-sys32")))
                 QMessageBox::information(this,"GitHub profile","https://github.com/Anshul-sys32");
             if(dialog.clickedButton()==support&&!QDesktopServices::openUrl(QUrl("https://support.anshulchauhan405405.workers.dev/")))
@@ -764,4 +771,8 @@ public:
     }
     ~Window() override {stopAll();}
 };
-int main(int argc,char **argv){QApplication app(argc,argv);app.setStyle("Fusion");app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");app.setWindowIcon(camrelayAppIcon());Window window;window.show();return app.exec();}
+int main(int argc,char **argv){QApplication app(argc,argv);app.setStyle("Fusion");app.setOrganizationName("CamRelay");app.setApplicationName("CamRelay");app.setApplicationVersion(CAMRELAY_VERSION);
+#ifdef Q_OS_WIN
+camrelay_update::cleanup();
+#endif
+app.setWindowIcon(camrelayAppIcon());Window window;window.show();return app.exec();}
