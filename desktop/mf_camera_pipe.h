@@ -1,98 +1,135 @@
 #pragma once
 #include "../native/windows/camrelay_pipe.h"
 #include <sddl.h>
-#include <vector>
 #include <mutex>
 #include <thread>
-#include <chrono>
 #include <algorithm>
-#include <cstring>
+#include <atomic>
 
-// Outbound-only, local, session-scoped pipe. Only current user, LocalService
-// and SYSTEM can read; remote connections are refused. No media on disk.
+// One resolution-independent broker for the current user session. No Global
+// section privilege, no unrestricted ACL, no video on disk, no remote clients.
 class MfCameraPipe {
-    HANDLE pipe=INVALID_HANDLE_VALUE, stopEvent=nullptr;
+public:
+    struct Stats{
+        DWORD session=0,route=0,clientPid=0,clientSession=0,w=0,h=0,fps=0,format=0;
+        DWORD error=0,sourceError=0,sourceResult=0;
+        ULONGLONG published=0,requests=0,transferred=0,delivered=0,freshDelivered=0,lastRequest=0,lastFrame=0;
+    };
+private:
+    HANDLE pipe=INVALID_HANDLE_VALUE,stopEvent=nullptr;
     std::thread worker;
-    std::mutex gate;
-    DWORD frameWidth=camrelay_pipe::width,frameHeight=camrelay_pipe::height,frameBytes=camrelay_pipe::bytes;
-    std::vector<BYTE> latest=std::vector<BYTE>(camrelay_pipe::bytes,0);
-    std::chrono::steady_clock::time_point updated{};
-    bool wait(OVERLAPPED& io,DWORD timeout,DWORD& n) {
-        HANDLE handles[]={stopEvent,io.hEvent};
-        if(WaitForMultipleObjects(2,handles,FALSE,timeout)==WAIT_OBJECT_0+1)
-            return GetOverlappedResult(pipe,&io,&n,FALSE)!=FALSE;
-        CancelIoEx(pipe,&io); GetOverlappedResult(pipe,&io,&n,TRUE); return false;
-    }
-    void run() {
+    mutable std::mutex gate,statsGate;
+    std::vector<BYTE> latest=std::vector<BYTE>(camrelay_pipe::highBytes,0);
+    camrelay_pipe::Header head;
+    Stats stats;
+    DWORD session=0;
+    void error(DWORD e){std::lock_guard<std::mutex> lock(statsGate);stats.error=e;}
+    bool connectClient(){
         HANDLE event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        if(!event) return;
-        std::vector<BYTE> snapshot(frameBytes);
-        while(WaitForSingleObject(stopEvent,0)!=WAIT_OBJECT_0) {
-            OVERLAPPED io{}; io.hEvent=event; ResetEvent(event);
-            BOOL connected=ConnectNamedPipe(pipe,&io);
-            if(!connected) {
-                const auto err=GetLastError();
-                if(err==ERROR_PIPE_CONNECTED) connected=TRUE;
-                else if(err==ERROR_IO_PENDING) { DWORD n=0; connected=wait(io,INFINITE,n); }
-            }
-            if(connected&&WaitForSingleObject(stopEvent,0)!=WAIT_OBJECT_0) {
-                { std::lock_guard<std::mutex> lock(gate);
-                  if(std::chrono::steady_clock::now()-updated<=std::chrono::seconds(2)) snapshot=latest;
-                  else std::fill(snapshot.begin(),snapshot.end(),0); }
-                OVERLAPPED write{}; write.hEvent=event; ResetEvent(event); DWORD n=0;
-                if(!WriteFile(pipe,snapshot.data(),DWORD(snapshot.size()),&n,&write)&&GetLastError()==ERROR_IO_PENDING)
-                    wait(write,100,n);
-                // Wait for the client to consume bytes without unbounded FlushFileBuffers.
-                // A successful read is acknowledged by client close; disconnect only
-                // after a bounded drain interval or application stop.
-                WaitForSingleObject(stopEvent,10);
-            }
-            DisconnectNamedPipe(pipe);
-            if(!connected&&WaitForSingleObject(stopEvent,10)==WAIT_OBJECT_0) break;
+        if(!event){error(GetLastError());return false;}
+        OVERLAPPED io{};io.hEvent=event;
+        BOOL ok=ConnectNamedPipe(pipe,&io);
+        DWORD e=ok?ERROR_SUCCESS:GetLastError();
+        if(e==ERROR_PIPE_CONNECTED)ok=TRUE;
+        else if(e==ERROR_IO_PENDING){
+            HANDLE handles[]={stopEvent,event};
+            if(WaitForMultipleObjects(2,handles,FALSE,INFINITE)==WAIT_OBJECT_0+1){
+                DWORD n=0;ok=GetOverlappedResult(pipe,&io,&n,FALSE);e=ok?0:GetLastError();
+            }else{CancelIoEx(pipe,&io);DWORD n=0;GetOverlappedResult(pipe,&io,&n,TRUE);ok=FALSE;e=ERROR_OPERATION_ABORTED;}
         }
         CloseHandle(event);
+        if(!ok&&e!=ERROR_OPERATION_ABORTED)error(e);
+        return ok!=FALSE;
+    }
+    void run(){
+        std::vector<BYTE> snapshot(camrelay_pipe::highBytes);
+        while(WaitForSingleObject(stopEvent,0)!=WAIT_OBJECT_0){
+            if(!connectClient()){
+                DisconnectNamedPipe(pipe);
+                if(WaitForSingleObject(stopEvent,5)==WAIT_OBJECT_0)break;
+                continue;
+            }
+            ULONG pid=0;DWORD clientSession=0,e=0;
+            camrelay_pipe::Request request;
+            const auto deadline=GetTickCount64()+100;
+            const bool authorized=GetNamedPipeClientProcessId(pipe,&pid)&&ProcessIdToSessionId(pid,&clientSession)&&
+                (clientSession==0||clientSession==session);
+            if(authorized&&camrelay_pipe::transfer(pipe,false,&request,sizeof(request),deadline,stopEvent,&e)&&
+               camrelay_pipe::valid(request,session)&&
+               (request.route!=camrelay_pipe::routeConsole||clientSession==0)){
+                {
+                    std::lock_guard<std::mutex> lock(statsGate);
+                    stats.requests++;stats.lastRequest=GetTickCount64();stats.clientPid=pid;stats.clientSession=clientSession;
+                    stats.route=request.route;stats.w=request.w;stats.h=request.h;stats.fps=request.fps;stats.format=request.format;
+                    stats.sourceResult=request.previousResult;stats.sourceError=request.previousError;
+                    if(request.previousResult==camrelay_pipe::resultDelivered){stats.delivered++;if(request.previousFresh)stats.freshDelivered++;}
+                }
+                camrelay_pipe::Header current;
+                {
+                    std::lock_guard<std::mutex> lock(gate);
+                    current=head;
+                    current.fresh=head.fresh&&GetTickCount64()-head.tick<=2000;
+                    if(current.fresh)std::memcpy(snapshot.data(),latest.data(),current.size);
+                    else std::fill_n(snapshot.data(),current.size,BYTE(0));
+                }
+                if(camrelay_pipe::transfer(pipe,true,&current,sizeof(current),deadline,stopEvent,&e)&&
+                   camrelay_pipe::transfer(pipe,true,snapshot.data(),current.size,deadline,stopEvent,&e)){
+                    {std::lock_guard<std::mutex> lock(statsGate);stats.transferred++;stats.error=0;}
+                    // The reader closes after consuming the packet. Briefly wait for
+                    // peer close without an unbounded FlushFileBuffers call.
+                    char ignored=0;DWORD unused=0;
+                    camrelay_pipe::transfer(pipe,false,&ignored,1,GetTickCount64()+5,stopEvent,&unused);
+                }else error(e);
+            }else error(authorized?(e?e:ERROR_INVALID_DATA):ERROR_ACCESS_DENIED);
+            DisconnectNamedPipe(pipe);
+        }
     }
 public:
     ~MfCameraPipe(){stop();}
-    bool start(bool high=false) {
+    Stats snapshot()const{std::lock_guard<std::mutex> lock(statsGate);return stats;}
+    bool start(bool high=false){
         stop();
-        frameWidth=high?camrelay_pipe::highWidth:camrelay_pipe::width;
-        frameHeight=high?camrelay_pipe::highHeight:camrelay_pipe::height;
-        frameBytes=frameWidth*frameHeight*4;
-        latest.assign(frameBytes,0);
-        DWORD session=0; if(!ProcessIdToSessionId(GetCurrentProcessId(),&session)||!session) return false;
-        HANDLE token=nullptr; DWORD n=0;
-        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
+        if(!ProcessIdToSessionId(GetCurrentProcessId(),&session)||!camrelay_pipe::validSession(session)){error(ERROR_NO_SUCH_LOGON_SESSION);return false;}
+        {std::lock_guard<std::mutex> lock(statsGate);stats={};stats.session=session;}
+        {std::lock_guard<std::mutex> lock(gate);head={};head.session=session;head.w=high?1920:1280;head.h=high?1080:720;head.size=head.w*head.h*4;}
+        HANDLE token=nullptr;DWORD n=0;
+        if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)){error(GetLastError());return false;}
         GetTokenInformation(token,TokenUser,nullptr,0,&n);
-        if(!n){CloseHandle(token);return false;}
+        if(!n){error(GetLastError());CloseHandle(token);return false;}
         std::vector<BYTE> data(n);
-        BOOL ok=GetTokenInformation(token,TokenUser,data.data(),n,&n); CloseHandle(token);
+        BOOL ok=GetTokenInformation(token,TokenUser,data.data(),n,&n);CloseHandle(token);
         LPWSTR sid=nullptr;
-        if(!ok||!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(data.data())->User.Sid,&sid)) return false;
-        std::wstring sddl=L"D:P(A;;GA;;;SY)(A;;GR;;;LS)(A;;GA;;;"+std::wstring(sid)+L")";
+        if(!ok||!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(data.data())->User.Sid,&sid)){error(GetLastError());return false;}
+        // LocalService / SYSTEM and this user may open the existing duplex pipe.
+        // Explicit data rights omit FILE_CREATE_PIPE_INSTANCE for LocalService.
+        std::wstring sddl=L"D:P(A;;GA;;;SY)(A;;0x00120083;;;LS)(A;;GA;;;"+std::wstring(sid)+L")";
         LocalFree(sid);
         PSECURITY_DESCRIPTOR sd=nullptr;
-        if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr)) return false;
+        if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(),SDDL_REVISION_1,&sd,nullptr)){error(GetLastError());return false;}
         SECURITY_ATTRIBUTES sa{sizeof(sa),sd,FALSE};
-        pipe=CreateNamedPipeW(camrelay_pipe::name(session,frameBytes).c_str(),
-            PIPE_ACCESS_OUTBOUND|FILE_FLAG_OVERLAPPED|FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,65536,0,100,&sa);
-        LocalFree(sd);
-        if(pipe==INVALID_HANDLE_VALUE) return false;
+        pipe=CreateNamedPipeW(camrelay_pipe::name(session).c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_OVERLAPPED|FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,65536,65536,100,&sa);
+        DWORD e=GetLastError();LocalFree(sd);
+        if(pipe==INVALID_HANDLE_VALUE){error(e);return false;}
         stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-        if(!stopEvent){CloseHandle(pipe);pipe=INVALID_HANDLE_VALUE;return false;}
-        try {worker=std::thread([this]{run();});} catch(...) {stop();return false;}
+        if(!stopEvent){error(GetLastError());CloseHandle(pipe);pipe=INVALID_HANDLE_VALUE;return false;}
+        try{worker=std::thread([this]{run();});}catch(...){error(ERROR_NOT_ENOUGH_MEMORY);stop();return false;}
         return true;
     }
-    void clear(){std::lock_guard<std::mutex> lock(gate);std::fill(latest.begin(),latest.end(),0);updated={};}
-    void push(const BYTE* src,DWORD stride) {
-        if(!src||stride<frameWidth*4)return;
-        std::lock_guard<std::mutex> lock(gate);
-        for(DWORD y=0;y<frameHeight;++y)
-            memcpy(latest.data()+y*frameWidth*4,src+y*stride,frameWidth*4);
-        updated=std::chrono::steady_clock::now();
+    void clear(){
+        std::lock_guard<std::mutex> lock(gate);head.fresh=0;head.tick=0;std::fill(latest.begin(),latest.end(),0);
     }
-    void stop() {
+    void push(const BYTE* src,DWORD stride,DWORD w,DWORD h){
+        if(!src||!camrelay_pipe::dimensions(w,h)||stride<w*4)return;
+        const auto tick=GetTickCount64();
+        {
+            std::lock_guard<std::mutex> lock(gate);
+            for(DWORD y=0;y<h;++y)std::memcpy(latest.data()+size_t(y)*w*4,src+size_t(y)*stride,w*4);
+            head.w=w;head.h=h;head.size=w*h*4;head.fresh=1;head.tick=tick;head.sequence++;
+        }
+        {std::lock_guard<std::mutex> lock(statsGate);stats.published++;stats.lastFrame=tick;}
+    }
+    void stop(){
         clear();
         if(stopEvent)SetEvent(stopEvent);
         if(worker.joinable())worker.join();

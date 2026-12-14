@@ -225,6 +225,9 @@ class Window : public QWidget {
     QElapsedTimer sourceRateClock,highRatePreviewClock;
     int sourceRateFrames=0;
     QLabel *virtualCameraStatus=new QLabel;
+    QLabel *virtualCameraDiagnostics=new QLabel;
+    QTimer cameraStatsTimer;
+    ULONGLONG lastPublished=0,lastDelivered=0,lastFreshDelivered=0,lastStatsTick=0;
 #endif
     QList<QAudioDevice> outputDevices,inputDevices;
     std::unique_ptr<QAudioSink> sink;
@@ -385,7 +388,7 @@ class Window : public QWidget {
                 ++sourceRateFrames;
                 if(sourceRateClock.elapsed()>=1000){
                     const double fps=sourceRateFrames*1000.0/sourceRateClock.elapsed();
-                    virtualCameraStatus->setText(QString("Active: 1080p60 target; source %1x%2 · %3 decoded FPS (select phone 1080p60 H.264)")
+                    virtualCameraStatus->setText(QString("Active: preferred 1080p; source %1x%2 · %3 decoded FPS (client format shown below)")
                         .arg(image.width()).arg(image.height()).arg(fps,0,'f',1));
                     sourceRateClock.restart();sourceRateFrames=0;
                 }
@@ -514,7 +517,7 @@ class Window : public QWidget {
         for(auto *w:{static_cast<QWidget*>(certificate),static_cast<QWidget*>(privateKey),static_cast<QWidget*>(outputs),static_cast<QWidget*>(inputs),static_cast<QWidget*>(allowSpeaker),static_cast<QWidget*>(videoNode)})w->setEnabled(false);
         showQr->setEnabled(true);generateIdentity->setEnabled(false);h264Path->setEnabled(false);browseH264->setEnabled(false);
 #ifdef Q_OS_WIN
-        systemAudio->setEnabled(false);virtualCameraEnabled->setEnabled(false);virtualCameraFormat->setEnabled(false);
+        systemAudio->setEnabled(false);virtualCameraEnabled->setEnabled(false);virtualCameraFormat->setEnabled(windowsCamera.nativeMode());
 #endif
         const bool found=discovery.start();
         updateStatus(found ? "Listening on TCP 8443; LAN discovery active" : "Listening on TCP 8443; discovery unavailable (manual IP works)");
@@ -615,10 +618,46 @@ public:
         virtualCameraFormat->setCurrentIndex(qBound(0,QSettings().value(cameraFormatKey,0).toInt(),virtualCameraFormat->count()-1));
         virtualCameraStatus->setWordWrap(true);virtualCameraStatus->setTextFormat(Qt::PlainText);
         virtualCameraStatus->setText(windowsCamera.registrationStatus());
-        routing->addRow(virtualCameraEnabled);routing->addRow("Virtual camera format",virtualCameraFormat);
+        routing->addRow(virtualCameraEnabled);routing->addRow(windowsCamera.nativeMode()?"Preferred camera quality":"Virtual camera format",virtualCameraFormat);
         routing->addRow("Camera status",virtualCameraStatus);
+        virtualCameraDiagnostics->setWordWrap(true);virtualCameraDiagnostics->setTextFormat(Qt::PlainText);virtualCameraDiagnostics->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        routing->addRow("Virtual camera diagnostics",virtualCameraDiagnostics);
+        auto *copyDiagnostics=new QPushButton("Copy camera diagnostics");routing->addRow(copyDiagnostics);
+        connect(copyDiagnostics,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(virtualCameraStatus->text()+"\n"+virtualCameraDiagnostics->text());});
+        auto *runtimeHint=new QLabel("Native mode: change preferred frame quality while listening. The receiving app controls its negotiated output format; reconnect its camera if you need a different output resolution/FPS. DirectShow requires stopping.");runtimeHint->setWordWrap(true);routing->addRow(runtimeHint);
         connect(virtualCameraEnabled,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("camera/windowsEnabled",enabled);});
-        connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[cameraFormatKey](int index){QSettings().setValue(cameraFormatKey,index);});
+        connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[this,cameraFormatKey](int index){
+            if(windowsCamera.active()&&!windowsCamera.runtimeFormat(virtualCameraFormat->currentData().toSize()))return;
+            QSettings().setValue(cameraFormatKey,index);
+            sourceRateClock.invalidate();highRatePreviewClock.invalidate();sourceRateFrames=0;
+            if(windowsCamera.active())virtualCameraStatus->setText("Preferred quality updated: "+virtualCameraFormat->currentText()+"; camera remains active");
+        });
+        connect(&cameraStatsTimer,&QTimer::timeout,this,[this]{
+            if(!windowsCamera.nativeMode()){virtualCameraDiagnostics->setText("DirectShow compatibility: native broker diagnostics unavailable.");return;}
+            if(!windowsCamera.active()){
+                virtualCameraDiagnostics->setText("Native camera inactive. Start listening with the virtual camera enabled.");
+                lastPublished=lastDelivered=lastFreshDelivered=lastStatsTick=0;return;
+            }
+            const auto s=windowsCamera.diagnostics();
+            const auto now=GetTickCount64();
+            const double interval=lastStatsTick&&now>lastStatsTick?(now-lastStatsTick)/1000.0:0;
+            const double input=interval>0&&s.published>=lastPublished?(s.published-lastPublished)/interval:0;
+            const double output=interval>0&&s.delivered>=lastDelivered?(s.delivered-lastDelivered)/interval:0;
+            const double live=interval>0&&s.freshDelivered>=lastFreshDelivered?(s.freshDelivered-lastFreshDelivered)/interval:0;
+            lastStatsTick=now;lastPublished=s.published;lastDelivered=s.delivered;lastFreshDelivered=s.freshDelivered;
+            const QString route=s.route==camrelay_pipe::routeClient?"client session":s.route==camrelay_pipe::routeOwn?"local session":s.route==camrelay_pipe::routeConsole?"active console fallback":"none";
+            const QString state=!s.lastRequest||now-s.lastRequest>3000?"No recent native source requests":
+                s.sourceResult==camrelay_pipe::resultDelivered?"Native source queued samples":
+                s.sourceResult==camrelay_pipe::resultReadFailed?"Native source read failed":
+                s.sourceResult==camrelay_pipe::resultConvertFailed?"Native sample conversion failed":
+                s.sourceResult==camrelay_pipe::resultQueueFailed?"Native sample queue failed":"Waiting for first acknowledged sample";
+            virtualCameraDiagnostics->setText(QString("%1\nBroker session %2 · reader PID %3 / session %4 · %5\nNegotiated %6×%7 @ %8 FPS (%9)\nPublished %10 FPS · queued %11 FPS · fresh queued %12 FPS\nRequests %13 · transfers %14 · acknowledged samples %15\nBroker Win32 error %16 · source error 0x%17")
+                .arg(state).arg(s.session).arg(s.clientPid).arg(s.clientSession).arg(route)
+                .arg(s.w).arg(s.h).arg(s.fps).arg(s.format==camrelay_pipe::fmtNv12?"NV12":s.format==camrelay_pipe::fmtRgb?"RGB32":"none")
+                .arg(input,0,'f',1).arg(output,0,'f',1).arg(live,0,'f',1)
+                .arg(s.requests).arg(s.transferred).arg(s.delivered).arg(s.error).arg(s.sourceError,8,16,QChar('0')));
+        });
+        cameraStatsTimer.start(1000);
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});
         inputs->setEnabled(false);
 #endif

@@ -45,6 +45,11 @@ public:
     bool registered()const{return directShowRegistered()||nativeMode();}
     bool highRateAvailable()const{return nativeMode();}
     bool highRateActive()const{return mf.highRateActive();}
+    bool runtimeFormat(const QSize& size){
+        if(!mf.active()||(size!=QSize(1280,720)&&size!=QSize(1920,1080)))return false;
+        mf.setHighRate(size==QSize(1920,1080));return true;
+    }
+    MfCameraPipe::Stats diagnostics()const{return mf.diagnostics();}
     QString registrationStatus()const{
         if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to activate the same camera (720p30 / 1080p60)");
         return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):

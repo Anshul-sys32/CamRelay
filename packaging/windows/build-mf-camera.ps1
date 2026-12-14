@@ -19,18 +19,21 @@ try{
   Replace-Exact "$src/dllmain.cpp" '0x3cad447d,0xf283,0x4af4,{0xa3,0xb2,0x6f,0x53,0x63,0x30,0x9f,0x52}' '0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xab}'
   Replace-Exact "$src/Activator.cpp" '#include "Activator.h"' ('#include "Activator.h"'+[Environment]::NewLine+'#include "CamRelayPipe.h"')
   $activate=@'
-    // Bind to the Frame Server client session, never an arbitrary session.
-    DWORD session=0;
-    if(pid) ProcessIdToSessionId(pid,&session);
-    else ProcessIdToSessionId(GetCurrentProcessId(),&session);
-    RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::sessionAttribute,session));
+    // Known client session first; absent service context uses only the active console.
+    const auto route=camrelay_pipe::resolve(pid);
+    RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::sessionAttribute,route.session));
+    RETURN_IF_FAILED(_source->SetUINT32(camrelay_pipe::routeAttribute,route.method));
 '@
   $query='RETURN_IF_FAILED_MSG(_source->QueryInterface(riid, ppv), "Activator::ActivateObject failed on IID %s", GUID_ToStringW(riid).c_str());'
   Replace-Exact "$src/Activator.cpp" $query ($activate+[Environment]::NewLine+$query)
   Replace-Exact "$src/FrameGenerator.h" 'class FrameGenerator' ('#include "CamRelayPipe.h"'+[Environment]::NewLine+'class FrameGenerator')
-  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('DWORD _session=0; ULONGLONG _next=0; UINT _rate=30; std::vector<BYTE> _scratch; UINT _width;')
+  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('camrelay_pipe::Route _route; camrelay_pipe::Reader _reader; ULONGLONG _next=0; UINT _rate=30; bool _readOk=false; UINT _width;')
   $methods=@'
-void SetSession(DWORD session){_session=session;}
+void SetRoute(DWORD session,DWORD method){_route={session,method};}
+void Report(DWORD result,DWORD error=0){
+    if(result==camrelay_pipe::resultDelivered&&!_readOk)_reader.report(camrelay_pipe::resultReadFailed,_reader.lastError);
+    else _reader.report(result,error);
+}
 void SetRate(UINT rate){_rate=rate;_next=0;}
 void Pace(){
     const auto now=ULONGLONG(MFGetSystemTime());
@@ -61,9 +64,8 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
         UINT size=0,stride=0; WICInProcPointer data=nullptr;
         RETURN_IF_FAILED(writeLock->GetStride(&stride));
         RETURN_IF_FAILED(writeLock->GetDataPointer(&size,&data));
-        ZeroMemory(data,size);
-        if(stride==_width*4 && size==_width*_height*4)
-            camrelay_pipe::readNegotiated(_session,data,size,_scratch);
+        _readOk=_reader.read(_route,_width,_height,stride,size,_rate,
+            format==MFVideoFormat_NV12?camrelay_pipe::fmtNv12:camrelay_pipe::fmtRgb,data);
     }
 
 '@
@@ -76,10 +78,12 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
   Replace-Exact $stream 'if (_state = value)' 'if (_state == value)'
   $timestamp=@'
     wil::com_ptr_nothrow<IMFAttributes> attrs;
-    UINT32 session=0;
-    if(SUCCEEDED(_source->QueryInterface(IID_PPV_ARGS(&attrs))))
+    UINT32 session=0,method=0;
+    if(SUCCEEDED(_source->QueryInterface(IID_PPV_ARGS(&attrs)))){
         attrs->GetUINT32(camrelay_pipe::sessionAttribute,&session);
-    _generator.SetSession(session);
+        attrs->GetUINT32(camrelay_pipe::routeAttribute,&method);
+    }
+    _generator.SetRoute(session,method);
     _generator.Pace();
     RETURN_IF_FAILED(sample->SetSampleTime(MFGetSystemTime()));
 '@
@@ -172,6 +176,36 @@ HRESULT MediaStream::Stop()
 '@
   [IO.File]::WriteAllText($stream,$s.Substring(0,$a)+$lifecycle+[Environment]::NewLine+$s.Substring($b),[Text.UTF8Encoding]::new($false))
   Replace-Exact $stream 'SetSampleDuration(333333)' 'SetSampleDuration(10000000LL/_frameRate)'
+  Replace-Exact $stream 'RETURN_IF_FAILED(_generator.Generate(sample.get(), _format, &outSample));' 'auto generated=_generator.Generate(sample.get(),_format,&outSample); if(FAILED(generated)){_generator.Report(camrelay_pipe::resultConvertFailed,DWORD(generated));return generated;}'
+  Replace-Exact $stream 'RETURN_IF_FAILED(_queue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, outSample.get()));' 'auto queued=_queue->QueueEventParamUnk(MEMediaSample,GUID_NULL,S_OK,outSample.get()); _generator.Report(SUCCEEDED(queued)?camrelay_pipe::resultDelivered:camrelay_pipe::resultQueueFailed,DWORD(queued)); RETURN_IF_FAILED(queued);'
+  # NV12 uses positive pitch and contiguous Y/UV planes; reject undersized
+  # allocator buffers before the upstream converter accesses them.
+  Replace-Exact $frame 'hr = RGB32ToNV12(wicPointer, wicSize, wicStride, w, h, scanline, length, pitch);' 'hr=E_FAIL; if(wicPointer&&pitch>=LONG(w)&&wicStride>=w*4&&scanline>=start&&uint64_t(scanline-start)+uint64_t(pitch)*(h+h/2-1)+w<=length&&uint64_t(wicStride)*(h-1)+w*4<=wicSize) hr=RGB32ToNV12(wicPointer,wicSize,wicStride,w,h,scanline,length,pitch);'
+  # RGB32 accepts padding and bottom-up buffers; never copy the allocator padding.
+  $oldRgb=@'
+hr = (wicSize != length || wicStride != pitch) ? E_FAIL : S_OK;
+'@
+  $newRgb=@'
+hr=E_FAIL;
+                        if(wicPointer&&pitch!=0&&wicStride>=w*4&&uint64_t(wicStride)*(h-1)+w*4<=wicSize){
+                            const auto absPitch=pitch<0?-int64_t(pitch):int64_t(pitch);
+                            if(absPitch>=w*4&&uint64_t(absPitch)*(h-1)+w*4<=length){
+                                hr=S_OK;
+                                for(UINT y=0;y<h;++y){
+                                    BYTE* row=scanline+int64_t(y)*pitch;
+                                    if(row<start||uint64_t(row-start)+w*4>length){hr=E_FAIL;break;}
+                                    CopyMemory(row,wicPointer+size_t(y)*wicStride,w*4);
+                                }
+                            }
+                        }
+'@
+  $s=[IO.File]::ReadAllText($frame)
+  $a=$s.IndexOf($oldRgb.Trim());$b=$s.IndexOf('if (SUCCEEDED(hr))',$a)
+  if($a -lt 0 -or $b -le $a){throw 'Pinned RGB conversion changed'}
+  $end=$s.IndexOf('CopyMemory(scanline, wicPointer, length);',$b)
+  if($end -lt 0){throw 'Pinned RGB copy changed'}
+  $end=$s.IndexOf('}',$end);$end=$s.IndexOf('}',$end+1)+1
+  [IO.File]::WriteAllText($frame,$s.Substring(0,$a)+$newRgb+[Environment]::NewLine+$s.Substring($end),[Text.UTF8Encoding]::new($false))
   Replace-Exact $stream 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue);' 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue); RETURN_HR_IF(MF_E_INVALIDREQUEST,_state!=MF_STREAM_STATE_RUNNING);'
   # Legacy profile advertises both rates for browser enumeration.
   Replace-Exact "$src/MediaSource.cpp" 'FRT<=30,1' 'FRT<=60,1'
@@ -206,5 +240,5 @@ if (selected && thisSelected)
   Run {& $msbuild "$src/VCamSampleSource.vcxproj" /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 "/p:OutDir=$bin/"}
   Copy-Item "$bin/VCamSampleSource.dll" (Join-Path $out 'camrelay_mf_camera.dll') -Force
   Copy-Item "$root/LICENSE" (Join-Path $out 'CamRelay-MF-Camera-LICENSE.txt') -Force
-  "CamRelay Media Foundation source based on MIT smourier/VCamSample $commit. CPU BGRA/NV12 frames from a session-bound local pipe, one stable CLSID with negotiated 720p30 and 1080p60 RGB32/NV12 formats. Source: https://github.com/smourier/VCamSample/tree/$commit" | Set-Content (Join-Path $out 'CamRelay-MF-Camera-NOTICE.txt') -Encoding utf8
+  "CamRelay Media Foundation source based on MIT smourier/VCamSample $commit. CPU BGRA/NV12 frames from a restricted resolution-independent frame broker, one stable CLSID with negotiated 720p30 and 1080p60 RGB32/NV12 formats. Source: https://github.com/smourier/VCamSample/tree/$commit" | Set-Content (Join-Path $out 'CamRelay-MF-Camera-NOTICE.txt') -Encoding utf8
 }finally{if(Test-Path $root){Remove-Item -Recurse -Force $root}}

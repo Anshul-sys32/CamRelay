@@ -12,10 +12,13 @@ class MfCameraOutput {
     bool startedMf=false, initializedCom=false;
     QString lastError;
     bool highRate=false;
+    QElapsedTimer publishClock;
 public:
     ~MfCameraOutput(){stop();}
     bool active()const{return camera!=nullptr;}
     bool highRateActive()const{return active()&&highRate;}
+    void setHighRate(bool high){if(highRate!=high){highRate=high;publishClock.invalidate();}}
+    MfCameraPipe::Stats diagnostics()const{return pipe.snapshot();}
     static bool registered(){
         QSettings key("HKEY_LOCAL_MACHINE\\SOFTWARE\\Classes\\CLSID\\{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}\\InprocServer32",QSettings::Registry64Format);
         auto path=QFileInfo(key.value("Default").toString()).canonicalFilePath();
@@ -24,7 +27,7 @@ public:
     }
     QString error()const{return lastError;}
     bool start(bool high=false){
-        stop();lastError.clear();highRate=high;
+        stop();lastError.clear();highRate=high;publishClock.invalidate();
         auto fail=[this](QString step,HRESULT hr){
             lastError=QString("Windows 11 camera: %1 (0x%2). Rerun setup with DirectShow compatibility mode if needed.")
                 .arg(step).arg(quint32(hr),8,16,QChar('0'));stop();return false;};
@@ -39,7 +42,7 @@ public:
         if(!sensor)return fail("virtual camera API missing",HRESULT_FROM_WIN32(GetLastError()));
         auto create=reinterpret_cast<decltype(&MFCreateVirtualCamera)>(GetProcAddress(sensor,"MFCreateVirtualCamera"));
         if(!create)return fail("virtual camera API missing",E_NOTIMPL);
-        if(!pipe.start(high))return fail("local frame pipe could not start",E_ACCESSDENIED);
+        if(!pipe.start(high))return fail("local frame broker could not start",HRESULT_FROM_WIN32(pipe.snapshot().error?pipe.snapshot().error:ERROR_GEN_FAILURE));
         hr=create(MFVirtualCameraType_SoftwareCameraSource,MFVirtualCameraLifetime_Session,
             MFVirtualCameraAccess_CurrentUser,L"CamRelay Virtual Camera",
             L"{D06172CE-4D47-45AD-8E50-7C59C0DA55AB}",nullptr,0,&camera);
@@ -48,7 +51,7 @@ public:
         if(FAILED(hr))return fail("start",hr);
         return true;
     }
-    void clear(){pipe.clear();}
+    void clear(){pipe.clear();publishClock.invalidate();}
     void stop(){
         pipe.stop();
         if(camera){camera->Stop();camera->Shutdown();camera->Release();camera=nullptr;}
@@ -58,9 +61,11 @@ public:
     }
     void push(const QImage& image) {
         if(!camera||image.isNull())return;
+        if(!highRate&&publishClock.isValid()&&publishClock.elapsed()<32)return;
+        publishClock.start();
         QImage frame(highRate?1920:1280,highRate?1080:720,QImage::Format_RGB32);frame.fill(Qt::black);
         auto scaled=image.scaled(frame.size(),Qt::KeepAspectRatio,Qt::FastTransformation);
         {QPainter p(&frame);p.drawImage((frame.width()-scaled.width())/2,(frame.height()-scaled.height())/2,scaled);}
-        pipe.push(frame.constBits(),DWORD(frame.bytesPerLine()));
+        pipe.push(frame.constBits(),DWORD(frame.bytesPerLine()),DWORD(frame.width()),DWORD(frame.height()));
     }
 };
