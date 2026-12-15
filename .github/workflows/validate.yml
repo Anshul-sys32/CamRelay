@@ -251,7 +251,7 @@ jobs:
           # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -q 'project(CamRelay VERSION 0.1.11 ' CMakeLists.txt
+          grep -q 'project(CamRelay VERSION 0.1.12 ' CMakeLists.txt
           if gh release view v0.1.12 >/dev/null 2>&1; then
             echo 'v0.1.12 already exists; refusing to replace published assets.'
             exit 1
