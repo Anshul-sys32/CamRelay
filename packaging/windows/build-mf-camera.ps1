@@ -17,7 +17,7 @@ try{
   $src=Join-Path $root 'VCamSampleSource'
   # Explicit release-safe lifecycle markers, using VCamSample's existing ETW provider.
   # No video contents, command lines or arbitrary system paths in diagnostic events.
-  Replace-Exact "$src/dllmain.cpp" 'WINTRACE(L"DllGetClassObject rclsid:%s riid:%s", GUID_ToStringW(rclsid).c_str(), GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay 0.1.11: DllGetClassObject pid=%u",GetCurrentProcessId());'
+  Replace-Exact "$src/dllmain.cpp" 'WINTRACE(L"DllGetClassObject rclsid:%s riid:%s", GUID_ToStringW(rclsid).c_str(), GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay 0.1.12: DllGetClassObject pid=%u",GetCurrentProcessId());'
   Replace-Exact "$src/dllmain.cpp" 'RETURN_IF_FAILED(vcam->Initialize());' 'WinTraceFormat(4,0,L"CamRelay: CreateInstance"); RETURN_IF_FAILED(vcam->Initialize());'
   Replace-Exact "$src/Activator.cpp" 'WINTRACE(L"Activator::ActivateObject ''%s''", GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay: ActivateObject");'
   Copy-Item (Join-Path $PSScriptRoot '../../native/windows/camrelay_pipe.h') (Join-Path $src 'CamRelayPipe.h')

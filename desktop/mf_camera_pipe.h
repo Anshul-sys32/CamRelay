@@ -62,9 +62,21 @@ private:
                 std::lock_guard<std::mutex> lock(statsGate);
                 stats.connections++;stats.clientPid=pid;stats.clientSession=clientSession;
             }
-            if(authorized&&camrelay_pipe::transfer(pipe,false,&request,sizeof(request),deadline,stopEvent,&e)&&
-               camrelay_pipe::valid(request,session)&&
-               (request.route!=camrelay_pipe::routeConsole||clientSession==0)){
+            const bool requestRead=authorized&&camrelay_pipe::transfer(pipe,false,&request,sizeof(request),deadline,stopEvent,&e);
+            const bool requestValid=requestRead&&camrelay_pipe::valid(request,session)&&
+                (request.route!=camrelay_pipe::routeConsole||clientSession==0);
+            bool routeVerified=requestValid;
+            if(requestValid&&request.route==camrelay_pipe::routeDeferred){
+                DWORD actual=0,queryError=0;
+                // The desktop broker runs under the interactive user, unlike
+                // Frame Server. Resolve here; do not send video if it cannot
+                // establish the client's session or if the session differs.
+                const bool resolved=clientSession==0&&camrelay_pipe::querySession(request.activationPid,actual,queryError);
+                routeVerified=camrelay_pipe::deferredAuthorized(clientSession,session,WTSGetActiveConsoleSessionId(),
+                    request.activationPid,resolved,actual);
+                if(!routeVerified)e=queryError?queryError:ERROR_ACCESS_DENIED;
+            }
+            if(routeVerified){
                 {
                     std::lock_guard<std::mutex> lock(statsGate);
                     stats.requests++;stats.lastRequest=GetTickCount64();stats.clientPid=pid;stats.clientSession=clientSession;
@@ -88,7 +100,20 @@ private:
                     char ignored=0;DWORD unused=0;
                     camrelay_pipe::transfer(pipe,false,&ignored,1,GetTickCount64()+5,stopEvent,&unused);
                 }else error(e);
-            }else error(authorized?(e?e:ERROR_INVALID_DATA):(sessionError?sessionError:ERROR_ACCESS_DENIED));
+            }else{
+                const DWORD failure=authorized?(e?e:ERROR_INVALID_DATA):(sessionError?sessionError:ERROR_ACCESS_DENIED);
+                error(failure);
+                // Return only a bounded status packet; never return frame bytes
+                // on a rejected route. The source fallback reports the error.
+                if(requestRead){
+                    camrelay_pipe::Header rejected;
+                    rejected.session=session;rejected.error=failure;
+                    DWORD ignored=0;
+                    camrelay_pipe::transfer(pipe,true,&rejected,sizeof(rejected),GetTickCount64()+30,stopEvent,&ignored);
+                    char unused=0;
+                    camrelay_pipe::transfer(pipe,false,&unused,1,GetTickCount64()+5,stopEvent,&ignored);
+                }
+            }
             DisconnectNamedPipe(pipe);
         }
     }

@@ -6,7 +6,7 @@ namespace camrelay_fallback {
 // a fresh phone image. The fixed grayscale cells survive RGB-to-NV12
 // conversion. Read errors remain observable even when ETW and IPC fail.
 constexpr uint32_t magic=0x43524642u;
-constexpr uint32_t revision=0x0000010bu;
+constexpr uint32_t revision=0x0000010cu;
 constexpr unsigned words=11, cell=3, x0=8, y0=8, rows=12;
 constexpr unsigned span=words*32*cell;
 struct Info{

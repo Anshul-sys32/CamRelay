@@ -6,6 +6,26 @@ int main(){
     request.w=1280;request.h=720;request.fps=30;request.format=camrelay_pipe::fmtRgb;
     if(!camrelay_pipe::valid(request,1)||camrelay_pipe::valid(request,2))return 10;
     request.fps=60;if(camrelay_pipe::valid(request,1))return 11;
+    // Reproduce the observed service-side ERROR_ACCESS_DENIED without
+    // requiring a real Frame Server service in CI.
+    const auto fallback=camrelay_pipe::deferredRoute(6440,ERROR_ACCESS_DENIED,0,1);
+    if(fallback.session!=1||fallback.method!=camrelay_pipe::routeDeferred||fallback.clientPid!=6440||
+        fallback.resolveError!=ERROR_ACCESS_DENIED)return 15;
+    if(camrelay_pipe::deferredRoute(6440,ERROR_INVALID_PARAMETER,0,1).session||
+       camrelay_pipe::deferredRoute(6440,ERROR_ACCESS_DENIED,2,1).session||
+       camrelay_pipe::deferredRoute(6440,ERROR_ACCESS_DENIED,0,0xffffffff).session||
+       camrelay_pipe::deferredRoute(0,ERROR_ACCESS_DENIED,0,1).session)return 16;
+    if(!camrelay_pipe::deferredAuthorized(0,1,1,6440,true,1)||
+       camrelay_pipe::deferredAuthorized(0,1,1,6440,false,1)||
+       camrelay_pipe::deferredAuthorized(0,1,1,6440,true,2)||
+       camrelay_pipe::deferredAuthorized(2,1,1,6440,true,1)||
+       camrelay_pipe::deferredAuthorized(0,1,2,6440,true,1)||
+       camrelay_pipe::deferredAuthorized(0,1,1,0,true,1))return 17;
+    DWORD selfSession=0,queryError=0,expected=0;
+    if(!ProcessIdToSessionId(GetCurrentProcessId(),&expected)||
+       !camrelay_pipe::querySession(GetCurrentProcessId(),selfSession,queryError)||selfSession!=expected)return 18;
+    camrelay_pipe::Header denied;denied.session=1;denied.error=ERROR_ACCESS_DENIED;
+    if(camrelay_pipe::valid(denied,1))return 19;
     std::vector<BYTE> testFrame(camrelay_pipe::bytes,89),padded((1920*4+16)*1080,0);
     if(!camrelay_pipe::copyFrame(testFrame.data(),1280,720,padded.data(),1920,1080,1920*4+16))return 12;
     for(DWORD y=0;y<1080;++y){

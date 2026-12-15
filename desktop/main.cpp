@@ -688,7 +688,7 @@ public:
             const double output=interval>0&&s.delivered>=lastDelivered?(s.delivered-lastDelivered)/interval:0;
             const double live=interval>0&&s.freshDelivered>=lastFreshDelivered?(s.freshDelivered-lastFreshDelivered)/interval:0;
             lastStatsTick=now;lastPublished=s.published;lastDelivered=s.delivered;lastFreshDelivered=s.freshDelivered;
-            const QString route=s.route==camrelay_pipe::routeClient?"client session":s.route==camrelay_pipe::routeOwn?"local session":s.route==camrelay_pipe::routeConsole?"active console fallback":"none";
+            const QString route=s.route==camrelay_pipe::routeClient?"client session":s.route==camrelay_pipe::routeOwn?"local session":s.route==camrelay_pipe::routeConsole?"active console fallback":s.route==camrelay_pipe::routeDeferred?"broker-verified client session":"none";
             const QString state=!s.lastRequest||now-s.lastRequest>3000?"No recent native source requests":
                 s.sourceResult==camrelay_pipe::resultDelivered?"Native source queued samples":
                 s.sourceResult==camrelay_pipe::resultReadFailed?"Native source read failed":

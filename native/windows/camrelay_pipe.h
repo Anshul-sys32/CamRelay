@@ -11,21 +11,52 @@
 namespace camrelay_pipe {
 inline constexpr DWORD width=1280,height=720,bytes=width*height*4;
 inline constexpr DWORD highWidth=1920,highHeight=1080,highBytes=highWidth*highHeight*4;
-inline constexpr DWORD magic=0x32464D43,version=2;
-inline constexpr DWORD routeClient=1,routeOwn=2,routeConsole=3;
+inline constexpr DWORD magic=0x32464D43,version=3;
+inline constexpr DWORD routeClient=1,routeOwn=2,routeConsole=3,routeDeferred=4;
 inline constexpr DWORD fmtRgb=1,fmtNv12=2;
 inline constexpr DWORD resultNone=0,resultDelivered=1,resultReadFailed=2,resultConvertFailed=3,resultQueueFailed=4;
 inline const GUID sessionAttribute={0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xaa}};
 inline const GUID routeAttribute={0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xad}};
 inline bool validSession(DWORD session){return session!=0&&session!=0xffffffff;}
 struct Route{DWORD session=0,method=0,clientPid=0,resolveError=0;};
-// Prefer the real consumer's session. Never substitute another user session
-// for a known interactive client. A service without that attribute may use
-// only the active physical console; the broker revalidates this on every request.
+// The standard PID query requires PROCESS_QUERY_INFORMATION. Try the
+// narrower token query before asking the interactive broker to verify.
+// No privilege enablement or impersonation of an arbitrary process.
+inline bool querySession(DWORD pid,DWORD& session,DWORD& error){
+    session=0;error=0;
+    if(ProcessIdToSessionId(pid,&session))return true;
+    error=GetLastError();
+    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!process){error=GetLastError();return false;}
+    HANDLE token=nullptr;
+    BOOL ok=OpenProcessToken(process,TOKEN_QUERY,&token);
+    if(!ok){error=GetLastError();CloseHandle(process);return false;}
+    DWORD size=0;
+    ok=GetTokenInformation(token,TokenSessionId,&session,sizeof(session),&size);
+    error=ok?ERROR_SUCCESS:GetLastError();
+    CloseHandle(token);CloseHandle(process);
+    return ok!=FALSE;
+}
+// A denied query does NOT authorize a guessed session. The console is
+// merely a candidate broker address; it must verify the actual PID before
+// releasing any payload. Never use it for a known different session.
+inline Route deferredRoute(DWORD pid,DWORD queryError,DWORD host,DWORD console){
+    if(pid&&queryError==ERROR_ACCESS_DENIED&&host==0&&validSession(console))
+        return {console,routeDeferred,pid,queryError};
+    return {0,0,pid,queryError};
+}
+inline bool deferredAuthorized(DWORD peerSession,DWORD brokerSession,DWORD console,DWORD pid,bool resolved,DWORD actualSession){
+    return peerSession==0&&validSession(brokerSession)&&console==brokerSession&&pid&&resolved&&actualSession==brokerSession;
+}
 inline Route resolve(DWORD pid){
     DWORD session=0,own=0;
     if(pid){
-        if(!ProcessIdToSessionId(pid,&session))return {0,0,pid,GetLastError()};
+        DWORD error=0;
+        if(!querySession(pid,session,error)){
+            DWORD host=0xffffffff;
+            if(!ProcessIdToSessionId(GetCurrentProcessId(),&host))host=0xffffffff;
+            return deferredRoute(pid,error,host,WTSGetActiveConsoleSessionId());
+        }
         if(validSession(session))return {session,routeClient,pid,0};
         if(session!=0)return {0,0,pid,ERROR_NO_SUCH_LOGON_SESSION};
     }
@@ -36,29 +67,30 @@ inline Route resolve(DWORD pid){
     return validSession(session)?Route{session,routeConsole,pid,0}:Route{0,0,pid,ERROR_NO_SUCH_LOGON_SESSION};
 }
 inline std::wstring name(DWORD session){
-    return L"\\\\.\\pipe\\CamRelay.MF.v2.8E50."+std::to_wstring(session);
+    return L"\\\\.\\pipe\\CamRelay.MF.v3.8E50."+std::to_wstring(session);
 }
 struct Request{
     DWORD signature=magic,protocol=version,session=0,route=0;
     DWORD w=0,h=0,fps=0,format=0;
-    DWORD previousResult=0,previousError=0,previousFresh=0,reserved=0;
+    DWORD previousResult=0,previousError=0,previousFresh=0,activationPid=0;
 };
 struct Header{
-    DWORD signature=magic,protocol=version,session=0,w=0,h=0,size=0,fresh=0,reserved=0;
+    DWORD signature=magic,protocol=version,session=0,w=0,h=0,size=0,fresh=0,error=0;
     ULONGLONG sequence=0,tick=0;
 };
 static_assert(sizeof(Request)==48&&sizeof(Header)==48,"Frame IPC layout changed");
 inline bool dimensions(DWORD w,DWORD h){return (w==width&&h==height)||(w==highWidth&&h==highHeight);}
 inline bool valid(const Request& q,DWORD session){
     return q.signature==magic&&q.protocol==version&&q.session==session&&
-        (q.route==routeClient||q.route==routeOwn||q.route==routeConsole)&&
-        (q.route!=routeConsole||WTSGetActiveConsoleSessionId()==session)&&
+        (q.route==routeClient||q.route==routeOwn||q.route==routeConsole||q.route==routeDeferred)&&
+        ((q.route!=routeConsole&&q.route!=routeDeferred)||WTSGetActiveConsoleSessionId()==session)&&
+        (q.route!=routeDeferred||q.activationPid!=0)&&
         dimensions(q.w,q.h)&&q.fps==(q.w==width?30:60)&&
         (q.format==fmtRgb||q.format==fmtNv12)&&q.previousResult<=resultQueueFailed;
 }
 inline bool valid(const Header& h,DWORD session){
     return h.signature==magic&&h.protocol==version&&h.session==session&&
-        dimensions(h.w,h.h)&&h.size==h.w*h.h*4&&h.fresh<=1;
+        h.error==0&&dimensions(h.w,h.h)&&h.size==h.w*h.h*4&&h.fresh<=1;
 }
 // Bounded overlapped I/O, including cancellation before the stack OVERLAPPED dies.
 inline bool transfer(HANDLE pipe,bool write,void* data,DWORD size,ULONGLONG deadline,
@@ -138,10 +170,13 @@ public:
             CloseHandle(pipe);lastError=ERROR_ACCESS_DENIED;report(resultReadFailed,lastError);return false;
         }
         Request q;q.session=route.session;q.route=route.method;q.w=w;q.h=h;q.fps=fps;q.format=format;
-        q.previousResult=previousResult;q.previousError=previousError;q.previousFresh=previousFresh;
+        q.previousResult=previousResult;q.previousError=previousError;q.previousFresh=previousFresh;q.activationPid=route.clientPid;
         Header header;const auto deadline=GetTickCount64()+100;
         bool ok=transfer(pipe,true,&q,sizeof(q),deadline,nullptr,&lastError)&&
             transfer(pipe,false,&header,sizeof(header),deadline,nullptr,&lastError);
+        if(ok&&header.signature==magic&&header.protocol==version&&header.session==route.session&&header.error){
+            ok=false;lastError=header.error;
+        }
         if(ok&&!valid(header,route.session)){ok=false;lastError=ERROR_INVALID_DATA;}
         if(ok){
             try{scratch.resize(header.size);}catch(...){ok=false;lastError=ERROR_NOT_ENOUGH_MEMORY;}
