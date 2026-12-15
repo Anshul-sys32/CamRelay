@@ -10,7 +10,7 @@ class MfCameraOutput {
     IMFVirtualCamera* camera=nullptr;
     HMODULE sensor=nullptr;
     bool startedMf=false, initializedCom=false;
-    QString lastError;
+    QString lastError,deviceLink,deviceLinkStatus;
     bool highRate=false;
     QElapsedTimer publishClock;
 public:
@@ -26,6 +26,8 @@ public:
         return !path.isEmpty()&&!expected.isEmpty()&&path.compare(expected,Qt::CaseInsensitive)==0;
     }
     QString error()const{return lastError;}
+    QString symbolicLink()const{return deviceLink;}
+    QString endpointStatus()const{return deviceLinkStatus;}
     bool start(bool high=false){
         stop();lastError.clear();highRate=high;publishClock.invalidate();
         auto fail=[this](QString step,HRESULT hr){
@@ -49,10 +51,18 @@ public:
         if(FAILED(hr))return fail("create",hr);
         hr=camera->Start(nullptr);
         if(FAILED(hr))return fail("start",hr);
+        wchar_t* link=nullptr;UINT32 chars=0;
+        hr=camera->GetAllocatedString(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,&link,&chars);
+        if(SUCCEEDED(hr)&&link&&chars){
+            deviceLink=QString::fromWCharArray(link,int(chars));
+            deviceLinkStatus="Created camera endpoint identified.";
+        }else deviceLinkStatus=QString("Camera started; endpoint unavailable (0x%1)").arg(quint32(hr),8,16,QChar('0'));
+        if(link)CoTaskMemFree(link);
         return true;
     }
     void clear(){pipe.clear();publishClock.invalidate();}
     void stop(){
+        deviceLink.clear();deviceLinkStatus.clear();
         pipe.stop();
         if(camera){camera->Stop();camera->Shutdown();camera->Release();camera=nullptr;}
         if(sensor){FreeLibrary(sensor);sensor=nullptr;}

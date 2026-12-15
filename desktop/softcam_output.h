@@ -50,6 +50,8 @@ public:
         mf.setHighRate(size==QSize(1920,1080));return true;
     }
     MfCameraPipe::Stats diagnostics()const{return mf.diagnostics();}
+    QString symbolicLink()const{return mf.symbolicLink();}
+    QString endpointStatus()const{return mf.endpointStatus();}
     QString registrationStatus()const{
         if(nativeMode())return QStringLiteral("Windows 11 native camera ready; start listening to activate the same camera (720p30 / 1080p60)");
         return registered()?QStringLiteral("CamRelay Virtual Camera registered; start listening to activate"):

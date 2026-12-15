@@ -4,8 +4,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      publish_v019:
-        description: 'Publish v0.1.9 after validation (main only)'
+      publish_v0110:
+        description: 'Publish v0.1.10 after validation (main only)'
         type: boolean
         default: false
 permissions:
@@ -45,6 +45,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item build/Release/camrelay.exe dist/
+          Copy-Item build/Release/camrelay_camera_probe.exe dist/
           windeployqt --release --no-translations --dir dist dist/camrelay.exe
           Copy-Item README.md dist/
           Copy-Item packaging/windows/camrelay.ico dist/
@@ -215,8 +216,8 @@ jobs:
   publish-patch:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.9') ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_v019 == true))
+      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.10') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_v0110 == true))
     needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
@@ -231,7 +232,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.9
+      - name: Package and publish v0.1.10
         shell: bash
         run: |
           set -euo pipefail
@@ -243,16 +244,16 @@ jobs:
           cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
           (cd release && sha256sum -- * > SHA256SUMS.txt)
           cat > /tmp/release-notes.md <<'EOF'
-          Replaces permission-sensitive peer process session lookups with the native named-pipe session APIs, keeping session validation and restricted access intact. Separately counts connections before protocol authorization and enables targeted release-build ETW lifecycle markers for COM activation, stream start, allocator and first or changed broker read status. Existing virtual camera identity, quality negotiation and live preferred-quality controls remain unchanged. The cause of the user's zero-request condition is not yet verified on the physical system.
+          Simplifies the native source using direct writes into Media Foundation samples (bounded 2D or flat buffers), avoiding synthetic Direct2D/WIC initialization, and explicitly sets the sample payload length. A bundled native source-reader probe tests the exact symbolic link returned by IMFVirtualCamera::Start, reports the failing stage and HRESULT or actual sample counts, and runs outside the UI with a bounded timeout. Copyable diagnostics include the endpoint and broker transfer delta. Inspired by the architectures of OBS2MF, RealTimeWebCam and the Windows-Camera source-reader tests, without copying their implementations. Stable camera identity, runtime quality switching, frame broker and phone capture remain unchanged. In-process CI tests cannot establish actual physical Frame Server output.
           
           Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
           EOF
           # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -q 'project(CamRelay VERSION 0.1.9 ' CMakeLists.txt
-          if gh release view v0.1.9 >/dev/null 2>&1; then
-            echo 'v0.1.9 already exists; refusing to replace published assets.'
+          grep -q 'project(CamRelay VERSION 0.1.10 ' CMakeLists.txt
+          if gh release view v0.1.10 >/dev/null 2>&1; then
+            echo 'v0.1.10 already exists; refusing to replace published assets.'
             exit 1
           fi
-          gh release create v0.1.9 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.9" --prerelease --notes-file /tmp/release-notes.md
+          gh release create v0.1.10 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.10" --prerelease --notes-file /tmp/release-notes.md

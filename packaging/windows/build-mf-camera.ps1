@@ -17,7 +17,7 @@ try{
   $src=Join-Path $root 'VCamSampleSource'
   # Explicit release-safe lifecycle markers, using VCamSample's existing ETW provider.
   # No video contents, command lines or arbitrary system paths in diagnostic events.
-  Replace-Exact "$src/dllmain.cpp" 'WINTRACE(L"DllGetClassObject rclsid:%s riid:%s", GUID_ToStringW(rclsid).c_str(), GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay 0.1.9: DllGetClassObject pid=%u",GetCurrentProcessId());'
+  Replace-Exact "$src/dllmain.cpp" 'WINTRACE(L"DllGetClassObject rclsid:%s riid:%s", GUID_ToStringW(rclsid).c_str(), GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay 0.1.10: DllGetClassObject pid=%u",GetCurrentProcessId());'
   Replace-Exact "$src/dllmain.cpp" 'RETURN_IF_FAILED(vcam->Initialize());' 'WinTraceFormat(4,0,L"CamRelay: CreateInstance"); RETURN_IF_FAILED(vcam->Initialize());'
   Replace-Exact "$src/Activator.cpp" 'WINTRACE(L"Activator::ActivateObject ''%s''", GUID_ToStringW(riid).c_str());' 'WinTraceFormat(4,0,L"CamRelay: ActivateObject");'
   Copy-Item (Join-Path $PSScriptRoot '../../native/windows/camrelay_pipe.h') (Join-Path $src 'CamRelayPipe.h')
@@ -40,8 +40,9 @@ try{
   $query='RETURN_IF_FAILED_MSG(_source->QueryInterface(riid, ppv), "Activator::ActivateObject failed on IID %s", GUID_ToStringW(riid).c_str());'
   Replace-Exact "$src/Activator.cpp" $query ($activate+[Environment]::NewLine+$query)
   Replace-Exact "$src/FrameGenerator.h" 'class FrameGenerator' ('#include "CamRelayPipe.h"'+[Environment]::NewLine+'class FrameGenerator')
-  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('camrelay_pipe::Route _route; camrelay_pipe::Reader _reader; ULONGLONG _next=0; UINT _rate=30; bool _readOk=false; DWORD _lastReadError=0xffffffff; DWORD _lastReadSession=0xffffffff; UINT _width;')
+  Replace-Exact "$src/FrameGenerator.h" 'UINT _width;' ('camrelay_pipe::Route _route; camrelay_pipe::Reader _reader; ULONGLONG _next=0; UINT _rate=30; bool _readOk=false; std::vector<BYTE> _pixels; DWORD _lastReadError=0xffffffff; DWORD _lastReadSession=0xffffffff; UINT _width;')
   $methods=@'
+void Configure(UINT width,UINT height){_width=width;_height=height;}
 void SetRoute(DWORD session,DWORD method){_route={session,method};}
 void Report(DWORD result,DWORD error=0){
     if(result==camrelay_pipe::resultDelivered&&!_readOk)_reader.report(camrelay_pipe::resultReadFailed,_reader.lastError);
@@ -66,32 +67,80 @@ HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);
   Replace-Exact "$src/FrameGenerator.h" 'HRESULT SetD3DManager(IUnknown* manager, UINT width, UINT height);' $methods
   $frame="$src/FrameGenerator.cpp"
   $s=[IO.File]::ReadAllText($frame)
-  $a=$s.IndexOf('// render something on image common to CPU & GPU')
-  $b=$s.IndexOf('// build a sample using either D3D/DXGI (GPU) or WIC (CPU)')
-  if($a -lt 0 -or $b -le $a){throw 'Pinned renderer changed'}
+  $a=$s.IndexOf('HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** outSample)')
+  if($a -lt 0){throw 'Pinned renderer changed'}
+  # The pinned Generate implementation is the final function in this file.
+  # Produce directly into the provided sample, as in the OBS2MF/RealTimeWebCam
+  # design. No Direct2D, DirectWrite, WIC bitmap or GPU renderer required.
   $render=@'
-    // Use the WIC bitmap as a CPU snapshot; no synthetic image.
-    {
-        wil::com_ptr_nothrow<IWICBitmapLock> writeLock;
-        RETURN_IF_FAILED(_bitmap->Lock(nullptr,WICBitmapLockWrite,&writeLock));
-        UINT size=0,stride=0; WICInProcPointer data=nullptr;
-        RETURN_IF_FAILED(writeLock->GetStride(&stride));
-        RETURN_IF_FAILED(writeLock->GetDataPointer(&size,&data));
-        _readOk=_reader.read(_route,_width,_height,stride,size,_rate,
-            format==MFVideoFormat_NV12?camrelay_pipe::fmtNv12:camrelay_pipe::fmtRgb,data);
-        if(_lastReadError!=_reader.lastError||_lastReadSession!=_route.session){
-            _lastReadError=_reader.lastError;_lastReadSession=_route.session;
-            WinTraceFormat(4,0,L"CamRelay: broker read ok=%u session=%u route=%u win32=%u",UINT(_readOk),_route.session,_route.method,_reader.lastError);
-        }
+HRESULT FrameGenerator::Generate(IMFSample* sample, REFGUID format, IMFSample** outSample)
+{
+    RETURN_HR_IF_NULL(E_POINTER,sample);
+    RETURN_HR_IF_NULL(E_POINTER,outSample);
+    *outSample=nullptr;
+    if(!camrelay_pipe::dimensions(_width,_height))return MF_E_INVALIDMEDIATYPE;
+    const bool nv12=format==MFVideoFormat_NV12;
+    if(!nv12&&format!=MFVideoFormat_RGB32)return MF_E_INVALIDMEDIATYPE;
+    const DWORD rgbSize=_width*_height*4;
+    const DWORD sampleSize=nv12?_width*_height*3/2:rgbSize;
+    try{_pixels.resize(rgbSize);}catch(...){return E_OUTOFMEMORY;}
+    // Read first, independent of allocator buffer type and render resources.
+    _readOk=_reader.read(_route,_width,_height,_width*4,rgbSize,_rate,
+        nv12?camrelay_pipe::fmtNv12:camrelay_pipe::fmtRgb,_pixels.data());
+    if(_lastReadError!=_reader.lastError||_lastReadSession!=_route.session){
+        _lastReadError=_reader.lastError;_lastReadSession=_route.session;
+        WinTraceFormat(4,0,L"CamRelay: broker read ok=%u session=%u route=%u win32=%u",UINT(_readOk),_route.session,_route.method,_reader.lastError);
     }
 
+    wil::com_ptr_nothrow<IMFMediaBuffer> mediaBuffer;
+    RETURN_IF_FAILED(sample->GetBufferByIndex(0,&mediaBuffer));
+    auto fill=[&](BYTE* scan,LONG pitch,BYTE* base,DWORD capacity)->HRESULT{
+        if(!scan||!base||!pitch)return E_POINTER;
+        const auto offset=reinterpret_cast<uintptr_t>(scan)-reinterpret_cast<uintptr_t>(base);
+        if(offset>=capacity)return MF_E_BUFFERTOOSMALL;
+        if(nv12){
+            if(pitch<LONG(_width)||ULONGLONG(offset)+ULONGLONG(pitch)*(_height+_height/2-1)+_width>capacity)
+                return MF_E_BUFFERTOOSMALL;
+            return RGB32ToNV12(_pixels.data(),rgbSize,_width*4,_width,_height,scan,capacity-DWORD(offset),pitch);
+        }
+        const auto absPitch=pitch<0?-int64_t(pitch):int64_t(pitch);
+        if(absPitch<_width*4)return MF_E_BUFFERTOOSMALL;
+        for(UINT y=0;y<_height;++y){
+            const int64_t row=int64_t(offset)+int64_t(y)*pitch;
+            if(row<0||uint64_t(row)+_width*4>capacity)return MF_E_BUFFERTOOSMALL;
+            std::memcpy(base+row,_pixels.data()+size_t(y)*_width*4,_width*4);
+        }
+        return S_OK;
+    };
+    HRESULT hr=S_OK;
+    wil::com_ptr_nothrow<IMF2DBuffer2> buffer2D;
+    if(SUCCEEDED(mediaBuffer->QueryInterface(IID_PPV_ARGS(&buffer2D)))){
+        BYTE* scan=nullptr,*base=nullptr;LONG pitch=0;DWORD length=0;
+        RETURN_IF_FAILED(buffer2D->Lock2DSize(MF2DBuffer_LockFlags_Write,&scan,&pitch,&base,&length));
+        hr=fill(scan,pitch,base,length);
+        const auto unlock=buffer2D->Unlock2D();
+        if(SUCCEEDED(hr))hr=unlock;
+    }else{
+        BYTE* data=nullptr;DWORD capacity=0;
+        RETURN_IF_FAILED(mediaBuffer->Lock(&data,&capacity,nullptr));
+        hr=fill(data,nv12?LONG(_width):LONG(_width*4),data,capacity);
+        const auto unlock=mediaBuffer->Unlock();
+        if(SUCCEEDED(hr))hr=unlock;
+    }
+    RETURN_IF_FAILED(hr);
+    RETURN_IF_FAILED(mediaBuffer->SetCurrentLength(sampleSize));
+    _frame++;
+    sample->AddRef();
+    *outSample=sample;
+    return S_OK;
+}
 '@
-  [IO.File]::WriteAllText($frame,$s.Substring(0,$a)+$render+$s.Substring($b),[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($frame,$s.Substring(0,$a)+$render+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
   $stream="$src/MediaStream.cpp"
   Replace-Exact $stream '#define NUM_IMAGE_ROWS 960 //480' '#define NUM_IMAGE_ROWS 720'
   Replace-Exact $stream '(UINT)(NUM_IMAGE_COLS * 1.5)' 'NUM_IMAGE_COLS'
-  Replace-Exact $stream 'RETURN_IF_FAILED(_allocator->SetDirectXManager(manager));' '// CPU-backed sample allocator for this experimental source.'
-  Replace-Exact $stream 'RETURN_IF_FAILED(_generator.SetD3DManager(manager, NUM_IMAGE_COLS, NUM_IMAGE_ROWS));' '// Do not allocate a GPU render target for a CPU frame pipe.'
+  Replace-Exact $stream 'RETURN_IF_FAILED(_allocator->SetDirectXManager(manager));' '// CPU-backed sample allocator.'
+  Replace-Exact $stream 'RETURN_IF_FAILED(_generator.SetD3DManager(manager, NUM_IMAGE_COLS, NUM_IMAGE_ROWS));' '// Direct sample delivery; no renderer.'
   Replace-Exact $stream 'if (_state = value)' 'if (_state == value)'
   # Match the Windows-Camera reference: blocking GetEvent must not hold the
   # source/stream lock while other calls need that lock to queue events.
@@ -221,7 +270,7 @@ HRESULT MediaStream::Start(IMFMediaType* type)
     _format=format;
     _frameRate=n;
     _generator.SetRate(n);
-    RETURN_IF_FAILED(_generator.EnsureRenderTarget(w,h));
+    _generator.Configure(w,h);
     RETURN_IF_FAILED(_allocator->InitializeSampleAllocator(10,selected.get()));
     WinTraceFormat(4,0,L"CamRelay: allocator ready %ux%u %u FPS",w,h,n);
     _activeType=selected;
@@ -245,34 +294,6 @@ HRESULT MediaStream::Stop()
   Replace-Exact $stream 'SetSampleDuration(333333)' 'SetSampleDuration(10000000LL/_frameRate)'
   Replace-Exact $stream 'RETURN_IF_FAILED(_generator.Generate(sample.get(), _format, &outSample));' 'auto generated=_generator.Generate(sample.get(),_format,&outSample); if(FAILED(generated)){_generator.Report(camrelay_pipe::resultConvertFailed,DWORD(generated));return generated;}'
   Replace-Exact $stream 'RETURN_IF_FAILED(_queue->QueueEventParamUnk(MEMediaSample, GUID_NULL, S_OK, outSample.get()));' 'auto queued=_queue->QueueEventParamUnk(MEMediaSample,GUID_NULL,S_OK,outSample.get()); _generator.Report(SUCCEEDED(queued)?camrelay_pipe::resultDelivered:camrelay_pipe::resultQueueFailed,DWORD(queued)); RETURN_IF_FAILED(queued);'
-  # NV12 uses positive pitch and contiguous Y/UV planes; reject undersized
-  # allocator buffers before the upstream converter accesses them.
-  Replace-Exact $frame 'hr = RGB32ToNV12(wicPointer, wicSize, wicStride, w, h, scanline, length, pitch);' 'hr=E_FAIL; if(wicPointer&&pitch>=LONG(w)&&wicStride>=w*4&&scanline>=start&&uint64_t(scanline-start)+uint64_t(pitch)*(h+h/2-1)+w<=length&&uint64_t(wicStride)*(h-1)+w*4<=wicSize) hr=RGB32ToNV12(wicPointer,wicSize,wicStride,w,h,scanline,length,pitch);'
-  # RGB32 accepts padding and bottom-up buffers; never copy the allocator padding.
-  $oldRgb=@'
-hr = (wicSize != length || wicStride != pitch) ? E_FAIL : S_OK;
-'@
-  $newRgb=@'
-hr=E_FAIL;
-                        if(wicPointer&&pitch!=0&&wicStride>=w*4&&uint64_t(wicStride)*(h-1)+w*4<=wicSize){
-                            const auto absPitch=pitch<0?-int64_t(pitch):int64_t(pitch);
-                            if(absPitch>=w*4&&uint64_t(absPitch)*(h-1)+w*4<=length){
-                                hr=S_OK;
-                                for(UINT y=0;y<h;++y){
-                                    BYTE* row=scanline+int64_t(y)*pitch;
-                                    if(row<start||uint64_t(row-start)+w*4>length){hr=E_FAIL;break;}
-                                    CopyMemory(row,wicPointer+size_t(y)*wicStride,w*4);
-                                }
-                            }
-                        }
-'@
-  $s=[IO.File]::ReadAllText($frame)
-  $a=$s.IndexOf($oldRgb.Trim());$b=$s.IndexOf('if (SUCCEEDED(hr))',$a)
-  if($a -lt 0 -or $b -le $a){throw 'Pinned RGB conversion changed'}
-  $end=$s.IndexOf('CopyMemory(scanline, wicPointer, length);',$b)
-  if($end -lt 0){throw 'Pinned RGB copy changed'}
-  $end=$s.IndexOf('}',$end);$end=$s.IndexOf('}',$end+1)+1
-  [IO.File]::WriteAllText($frame,$s.Substring(0,$a)+$newRgb+[Environment]::NewLine+$s.Substring($end),[Text.UTF8Encoding]::new($false))
   Replace-Exact $stream 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue);' 'RETURN_HR_IF(MF_E_SHUTDOWN, !_allocator || !_queue); RETURN_HR_IF(MF_E_INVALIDREQUEST,_state!=MF_STREAM_STATE_RUNNING);'
   # Preserve the reference's separate legacy (30 FPS) and high-rate (60 FPS) profiles.
   # On a new start with an already-selected stream, reconfigure the existing
@@ -296,8 +317,6 @@ if (selected && thisSelected)
         else if (selected != thisSelected)
 '@
   Replace-Exact $source $needle $restart
-  # Re-create WIC resources after a format switch, instead of holding old dimensions.
-  Replace-Exact $frame '// create a D2D1 render target from WIC bitmap' '_whiteBrush.reset(); _textFormat.reset(); _dwrite.reset(); _renderTarget.reset(); _bitmap.reset(); // recreate WIC resources'
   $vswhere=Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Microsoft Visual Studio/Installer/vswhere.exe'
   $msbuild=& $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
   if(!$msbuild){throw 'MSBuild missing'}

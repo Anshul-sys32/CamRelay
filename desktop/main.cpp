@@ -226,6 +226,11 @@ class Window : public QWidget {
     int sourceRateFrames=0;
     QLabel *virtualCameraStatus=new QLabel;
     QLabel *virtualCameraDiagnostics=new QLabel;
+    QLabel *cameraProbeStatus=new QLabel;
+    QProcess cameraProbe;
+    QTimer cameraProbeTimeout;
+    QByteArray cameraProbeLog;
+    ULONGLONG probeTransfers=0;
     QTimer cameraStatsTimer;
     ULONGLONG lastPublished=0,lastDelivered=0,lastFreshDelivered=0,lastStatsTick=0;
 #endif
@@ -292,6 +297,8 @@ class Window : public QWidget {
         generateIdentity->setEnabled(true);h264Path->setEnabled(true);browseH264->setEnabled(true);
 #ifdef Q_OS_WIN
         systemAudio->setEnabled(true);inputs->setEnabled(!systemAudio->isChecked());
+        if(cameraProbe.state()!=QProcess::NotRunning){cameraProbe.kill();cameraProbe.waitForFinished(500);}
+        cameraProbeTimeout.stop();
         windowsCamera.stop();sourceRateClock.invalidate();highRatePreviewClock.invalidate();sourceRateFrames=0;virtualCameraEnabled->setEnabled(true);virtualCameraFormat->setEnabled(true);
         virtualCameraStatus->setText(windowsCamera.registrationStatus());
 #endif
@@ -623,7 +630,43 @@ public:
         virtualCameraDiagnostics->setWordWrap(true);virtualCameraDiagnostics->setTextFormat(Qt::PlainText);virtualCameraDiagnostics->setTextInteractionFlags(Qt::TextSelectableByMouse);
         routing->addRow("Virtual camera diagnostics",virtualCameraDiagnostics);
         auto *copyDiagnostics=new QPushButton("Copy camera diagnostics");routing->addRow(copyDiagnostics);
-        connect(copyDiagnostics,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(virtualCameraStatus->text()+"\n"+virtualCameraDiagnostics->text());});
+        connect(copyDiagnostics,&QPushButton::clicked,this,[this]{QApplication::clipboard()->setText(virtualCameraStatus->text()+"\n"+virtualCameraDiagnostics->text()+"\n"+windowsCamera.endpointStatus()+"\nEndpoint: "+windowsCamera.symbolicLink()+"\n"+cameraProbeStatus->text());});
+        auto *probeButton=new QPushButton("Test actual virtual camera");routing->addRow(probeButton);
+        cameraProbeStatus->setWordWrap(true);cameraProbeStatus->setTextFormat(Qt::PlainText);cameraProbeStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        cameraProbeStatus->setText("Close other camera clients before testing. Native capture test does not save video.");routing->addRow(cameraProbeStatus);
+        cameraProbe.setProcessChannelMode(QProcess::MergedChannels);
+        cameraProbeTimeout.setSingleShot(true);
+        connect(&cameraProbe,&QProcess::readyRead,this,[this]{
+            cameraProbeLog+=cameraProbe.readAll();
+            if(cameraProbeLog.size()>16384)cameraProbeLog=cameraProbeLog.right(16384);
+            cameraProbeStatus->setText(QString::fromUtf8(cameraProbeLog));
+        });
+        connect(&cameraProbeTimeout,&QTimer::timeout,this,[this]{
+            cameraProbeLog+="\nCapture test timed out at the last recorded stage.\n";cameraProbe.kill();
+        });
+        connect(&cameraProbe,&QProcess::errorOccurred,this,[this,probeButton](QProcess::ProcessError error){
+            if(error==QProcess::FailedToStart){cameraProbeTimeout.stop();probeButton->setEnabled(true);cameraProbeStatus->setText("Capture test failed to launch: "+cameraProbe.errorString());}
+        });
+        connect(&cameraProbe,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,[this,probeButton](int code,QProcess::ExitStatus state){
+            cameraProbeTimeout.stop();probeButton->setEnabled(true);
+            cameraProbeLog+=cameraProbe.readAll();
+            const auto s=windowsCamera.diagnostics();
+            const auto delta=s.transferred>=probeTransfers?s.transferred-probeTransfers:0;
+            cameraProbeStatus->setText(QString::fromUtf8(cameraProbeLog)+QString("\nExit: %1 · broker transfers during test: %2\n%3")
+                .arg(code).arg(delta).arg(state==QProcess::NormalExit&&code==0?
+                (delta?"Camera samples and broker traffic observed.":"Samples received, but no broker transfers observed."):
+                "Capture test did not complete successfully."));
+        });
+        connect(probeButton,&QPushButton::clicked,this,[this,probeButton]{
+            if(!windowsCamera.active()||!windowsCamera.nativeMode()||windowsCamera.symbolicLink().isEmpty()){
+                cameraProbeStatus->setText("Start native virtual camera first. "+windowsCamera.endpointStatus());return;
+            }
+            if(cameraProbe.state()!=QProcess::NotRunning)return;
+            cameraProbeLog.clear();probeTransfers=windowsCamera.diagnostics().transferred;
+            cameraProbeStatus->setText("Opening exact camera endpoint...");probeButton->setEnabled(false);
+            cameraProbe.start(QCoreApplication::applicationDirPath()+"/camrelay_camera_probe.exe",{windowsCamera.symbolicLink()});
+            cameraProbeTimeout.start(12000);
+        });
         auto *runtimeHint=new QLabel("Native mode: change preferred frame quality while listening. The receiving app controls its negotiated output format; reconnect its camera if you need a different output resolution/FPS. DirectShow requires stopping.");runtimeHint->setWordWrap(true);routing->addRow(runtimeHint);
         connect(virtualCameraEnabled,&QCheckBox::toggled,this,[](bool enabled){QSettings().setValue("camera/windowsEnabled",enabled);});
         connect(virtualCameraFormat,&QComboBox::currentIndexChanged,this,[this,cameraFormatKey](int index){
@@ -655,7 +698,7 @@ public:
                 .arg(state).arg(s.session).arg(s.clientPid).arg(s.clientSession).arg(route)
                 .arg(s.w).arg(s.h).arg(s.fps).arg(s.format==camrelay_pipe::fmtNv12?"NV12":s.format==camrelay_pipe::fmtRgb?"RGB32":"none")
                 .arg(input,0,'f',1).arg(output,0,'f',1).arg(live,0,'f',1)
-                .arg(s.connections).arg(s.requests).arg(s.transferred).arg(s.delivered).arg(s.error).arg(s.sourceError,8,16,QChar('0')));
+                .arg(s.connections).arg(s.requests).arg(s.transferred).arg(s.delivered).arg(s.error).arg(s.sourceError,8,16,QChar('0'))+"\n"+windowsCamera.endpointStatus()+"\nEndpoint: "+windowsCamera.symbolicLink());
         });
         cameraStatsTimer.start(1000);
         connect(systemAudio,&QCheckBox::toggled,this,[this](bool active){inputs->setEnabled(!active&&!listener.isListening());});

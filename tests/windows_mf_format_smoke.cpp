@@ -49,6 +49,7 @@ static HRESULT sampleTest(IMFMediaSource* source,IMFPresentationDescriptor* pd,I
         else if(SUCCEEDED(result))result=E_FAIL;
         PropVariantClear(&value);if(FAILED(result))return result;
         LONGLONG duration=0;result=sample->GetSampleDuration(&duration);if(FAILED(result)||duration!=10000000LL/fps)return E_FAIL;
+        DWORD total=0;result=sample->GetTotalLength(&total);if(FAILED(result)||total!=(subtype==MFVideoFormat_NV12?w*h*3/2:w*h*4))return E_FAIL;
         DWORD size=0;result=sample->GetBufferCount(&size);if(FAILED(result)||!size)return E_FAIL;
         ComPtr<IMFMediaBuffer> buffer;result=sample->GetBufferByIndex(0,&buffer);if(FAILED(result))return result;
         ComPtr<IMF2DBuffer2> twoD;result=buffer.As(&twoD);if(FAILED(result))return result;
