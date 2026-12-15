@@ -18,22 +18,22 @@ inline constexpr DWORD resultNone=0,resultDelivered=1,resultReadFailed=2,resultC
 inline const GUID sessionAttribute={0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xaa}};
 inline const GUID routeAttribute={0xd06172ce,0x4d47,0x45ad,{0x8e,0x50,0x7c,0x59,0xc0,0xda,0x55,0xad}};
 inline bool validSession(DWORD session){return session!=0&&session!=0xffffffff;}
-struct Route{DWORD session=0,method=0;};
+struct Route{DWORD session=0,method=0,clientPid=0,resolveError=0;};
 // Prefer the real consumer's session. Never substitute another user session
 // for a known interactive client. A service without that attribute may use
 // only the active physical console; the broker revalidates this on every request.
 inline Route resolve(DWORD pid){
     DWORD session=0,own=0;
     if(pid){
-        if(!ProcessIdToSessionId(pid,&session))return {};
-        if(validSession(session))return {session,routeClient};
-        if(session!=0)return {};
+        if(!ProcessIdToSessionId(pid,&session))return {0,0,pid,GetLastError()};
+        if(validSession(session))return {session,routeClient,pid,0};
+        if(session!=0)return {0,0,pid,ERROR_NO_SUCH_LOGON_SESSION};
     }
-    if(!ProcessIdToSessionId(GetCurrentProcessId(),&own))return {};
-    if(validSession(own))return {own,routeOwn};
-    if(own!=0)return {};
+    if(!ProcessIdToSessionId(GetCurrentProcessId(),&own))return {0,0,pid,GetLastError()};
+    if(validSession(own))return {own,routeOwn,pid,0};
+    if(own!=0)return {0,0,pid,ERROR_NO_SUCH_LOGON_SESSION};
     session=WTSGetActiveConsoleSessionId();
-    return validSession(session)?Route{session,routeConsole}:Route{};
+    return validSession(session)?Route{session,routeConsole,pid,0}:Route{0,0,pid,ERROR_NO_SUCH_LOGON_SESSION};
 }
 inline std::wstring name(DWORD session){
     return L"\\\\.\\pipe\\CamRelay.MF.v2.8E50."+std::to_wstring(session);
@@ -117,7 +117,7 @@ public:
             lastError=ERROR_INVALID_PARAMETER;report(resultReadFailed,lastError);return false;
         }
         ZeroMemory(dst,capacity);
-        if(!validSession(route.session)){lastError=ERROR_NO_SUCH_LOGON_SESSION;report(resultReadFailed,lastError);return false;}
+        if(!validSession(route.session)){lastError=route.resolveError?route.resolveError:ERROR_NO_SUCH_LOGON_SESSION;report(resultReadFailed,lastError);return false;}
         const auto path=name(route.session);
         HANDLE pipe=INVALID_HANDLE_VALUE;
         const auto connectDeadline=GetTickCount64()+20;

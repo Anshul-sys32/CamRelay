@@ -6,6 +6,7 @@
 #include <propvarutil.h>
 #include <wrl/client.h>
 #include <iostream>
+#include "../native/windows/camrelay_fallback.h"
 using Microsoft::WRL::ComPtr;
 static HRESULT nextEvent(IMFMediaEventGenerator* source,MediaEventType want,IMFMediaEvent** out){
     *out=nullptr;
@@ -58,8 +59,11 @@ static HRESULT sampleTest(IMFMediaSource* source,IMFPresentationDescriptor* pd,I
         if(FAILED(result))return result;
         const DWORD minimum=subtype==MFVideoFormat_NV12?w*h*3/2:w*h*4;
         const bool valid=scan&&start&&pitch&&length>=minimum;
+        camrelay_fallback::Info info;
+        const auto offset=reinterpret_cast<uintptr_t>(scan)-reinterpret_cast<uintptr_t>(start);
+        const bool marker=valid&&pitch>0&&offset<length&&camrelay_fallback::decode(scan,w,h,size_t(pitch),length-offset,info);
         twoD->Unlock2D();
-        if(!valid)return E_FAIL;
+        if(!valid||!marker||info.build!=camrelay_fallback::revision||info.pid!=GetCurrentProcessId())return E_FAIL;
         std::cout<<"Actual sample "<<w<<"x"<<h<<" @ "<<fps<<" received ("<<length<<" bytes)\n";
         return S_OK;
     }();
@@ -102,7 +106,7 @@ static HRESULT check(const wchar_t* id){
         }
         if(found!=15)return E_FAIL;
         // Request a real 720p NV12 sample. On a CI service session the expected
-        // image is black (no phone), but the full source lifecycle must work.
+        // image is diagnostic fallback (no phone), and its signature must identify this DLL.
         for(DWORD i=0;i<count;++i){
             ComPtr<IMFMediaType> type;
             h=handler->GetMediaTypeByIndex(i,&type);if(FAILED(h))return h;
