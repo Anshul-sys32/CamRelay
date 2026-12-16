@@ -12,3 +12,10 @@ local.properties
 *.iml
 
 *.hprof
+*.jks
+*.keystore
+*.p12.b64
+keystore.properties
+key.properties
+*.apk
+*.idsig
