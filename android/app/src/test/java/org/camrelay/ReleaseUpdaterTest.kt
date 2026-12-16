@@ -13,6 +13,7 @@ class ReleaseUpdaterTest {
     }
     @Test fun checksums(){
         val name=ReleaseUpdater.APK
+        assertEquals("CamRelay-Android-release.apk",name)
         val hash="a".repeat(64)
         val line="$hash  $name\n"
         assertEquals(hash,ReleaseUpdater.digest(line,name))

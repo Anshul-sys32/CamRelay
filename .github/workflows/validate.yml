@@ -4,8 +4,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      publish_v0112:
-        description: 'Publish v0.1.12 after validation (main only)'
+      publish_release:
+        description: 'Publish current version after validation (main only)'
         type: boolean
         default: false
 permissions:
@@ -208,7 +208,7 @@ jobs:
         with:
           gradle-version: '8.9'
       - run: gradle -Dorg.gradle.java.home="$JAVA_HOME" -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon
-      - name: Check release APK alignment before local signing
+      - name: Check release APK alignment
         run: '"$ANDROID_HOME/build-tools/35.0.0/zipalign" -c 4 android/app/build/outputs/apk/release/app-release-unsigned.apk'
       - uses: actions/upload-artifact@v4
         with:
@@ -220,12 +220,51 @@ jobs:
           name: CamRelay-android-debug
           path: android/app/build/outputs/apk/debug/*.apk
 
-  publish-patch:
+  sign-android:
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.head_commit.message == 'release: publish CamRelay v0.1.12') ||
-       (github.event_name == 'workflow_dispatch' && inputs.publish_v0112 == true))
-    needs: [desktop, android]
+      ((github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: publish CamRelay v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release == true))
+    needs: android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CamRelay-android-release-unsigned
+          path: unsigned
+      - name: Sign APK and require the CamRelay release certificate
+        shell: bash
+        env:
+          STORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${STORE_B64:?}" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}"
+          store=$(mktemp "$RUNNER_TEMP/camrelay.XXXXXXXX")
+          trap 'rm -f -- "$store"' EXIT
+          printf '%s' "$STORE_B64" | base64 --decode > "$store"
+          unset STORE_B64
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          apk=CamRelay-Android-release.apk
+          "$signer" sign --ks "$store" --ks-type JKS --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --v4-signing-enabled false --out "$apk" unsigned/app-release-unsigned.apk
+          unset KEY_PASSWORD STORE_PASSWORD KEY_ALIAS
+          "$signer" verify --verbose --print-certs "$apk" | tee verification.txt
+          grep -Fxq 'Number of signers: 1' verification.txt
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: 527c7d62763116d56de982ed86a9a7a2417d8578e85881a92bb74e8f69ea5dd4' verification.txt
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CamRelay-android-release-signed
+          path: CamRelay-Android-release.apk
+          if-no-files-found: error
+
+  publish-patch:
+    needs: [desktop, sign-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -239,7 +278,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Package and publish v0.1.12
+      - name: Package and publish verified release
         shell: bash
         run: |
           set -euo pipefail
@@ -248,19 +287,32 @@ jobs:
           (cd artifacts/CamRelay-windows-portable && zip -qr ../../release/CamRelay-Windows-x64-Portable.zip .)
           cp artifacts/CamRelay-linux-x86_64/CamRelay-linux-x86_64.tar.gz release/
           cp artifacts/CamRelay-linux-appimage/*.AppImage release/
-          cp artifacts/CamRelay-android-debug/*.apk release/CamRelay-Android-debug.apk
+          cp artifacts/CamRelay-android-release-signed/CamRelay-Android-release.apk release/
           (cd release && sha256sum -- * > SHA256SUMS.txt)
-          cat > /tmp/release-notes.md <<'EOF'
-          Fixes the confirmed pre-connect ERROR_ACCESS_DENIED in the native camera source session resolver. Tries limited process/token query rights first; when Frame Server cannot resolve the client, the active console pipe is a candidate only, and the desktop broker must independently verify the client's actual session before releasing frames. Rejected routes return an error header without video. Protocol v3 avoids mismatched older readers. Camera identity, formats, live controls, restricted pipe ACL and fallback diagnostics are retained. Regression tests reproduce the denied query and reject incorrect or unverifiable sessions. Physical Windows verification is still required.
-          
-          Windows installer remains unsigned; Android APK remains debug-signed; Linux AppImage remains experimental. Physical device streaming and clean-machine compatibility are not fully verified.
-          EOF
-          # Publish only the tested main commit; never overwrite an existing release.
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -q 'project(CamRelay VERSION 0.1.12 ' CMakeLists.txt
-          if gh release view v0.1.12 >/dev/null 2>&1; then
-            echo 'v0.1.12 already exists; refusing to replace published assets.'
+          version=$(sed -nE 's/^project\(CamRelay VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CMakeLists.txt)
+          test -n "$version"
+          grep -Fq "versionName = \"$version\"" android/app/build.gradle.kts
+          grep -Fxq "AppVersion=$version" packaging/windows/CamRelay.iss
+          tag="v$version"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            test "$(git log -1 --format=%s)" = "release: publish CamRelay $tag"
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Refusing to overwrite $tag"
             exit 1
           fi
-          gh release create v0.1.12 release/* --target "$GITHUB_SHA" --title "CamRelay v0.1.12" --prerelease --notes-file /tmp/release-notes.md
+          cat > /tmp/release-notes.md <<'EOF'
+          Install CamRelay-Android-release.apk for Android 10 or later. Starting with v0.1.13, Android updates use a stable release certificate. Install manually over a matching locally signed v0.1.12. If switching from a debug build, save your settings before uninstalling it. Uninstalling clears app data.
+
+          Android signing certificate SHA-256
+          527c7d62763116d56de982ed86a9a7a2417d8578e85881a92bb74e8f69ea5dd4
+
+          Windows Setup remains unsigned. Linux AppImage is experimental.
+          EOF
+          gh release create "$tag" release/* --target "$GITHUB_SHA" --title "CamRelay $tag" --prerelease --notes-file /tmp/release-notes.md
+          gh release download "$tag" --dir downloaded
+          (cd downloaded && sha256sum -c SHA256SUMS.txt)
+          cmp release/SHA256SUMS.txt downloaded/SHA256SUMS.txt
+          sha256sum downloaded/CamRelay-Android-release.apk

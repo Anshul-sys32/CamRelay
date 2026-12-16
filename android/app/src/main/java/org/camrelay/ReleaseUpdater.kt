@@ -18,7 +18,7 @@ import org.json.JSONArray
 
 /** Public releases, including the numbered experimental releases. No token. */
 internal object ReleaseUpdater {
-    const val APK="CamRelay-Android-debug.apk"
+    const val APK="CamRelay-Android-release.apk"
     const val SUMS="SHA256SUMS.txt"
     private const val BASE="https://github.com/Anshul-sys32/CamRelay/releases/"
     private const val LIMIT=512L*1024*1024
