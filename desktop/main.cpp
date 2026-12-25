@@ -236,6 +236,7 @@ class Window : public QWidget {
 #endif
     QList<QAudioDevice> outputDevices,inputDevices;
     std::unique_ptr<QAudioSink> sink;
+    QAudioFormat sinkFormat;
     std::unique_ptr<QAudioSource> source;
     QIODevice *sinkIo=nullptr;
 #ifdef Q_OS_LINUX
@@ -266,7 +267,7 @@ class Window : public QWidget {
 #endif
         if(source) source->stop();
         if(sink) sink->stop();
-        source.reset();sink.reset();sinkIo=nullptr;
+        source.reset();sink.reset();sinkIo=nullptr;sinkFormat=QAudioFormat{};
         opusEncoder.reset();opusDecoder.reset();h264Decoder.stop();
         audioPending.clear();capturePending.clear();
 #ifdef Q_OS_LINUX
@@ -304,6 +305,50 @@ class Window : public QWidget {
 #endif
         updateStatus("Stopped");
     }
+    static QByteArray convertMicPcm(const QByteArray &pcm,const QAudioFormat &format){
+        if(!format.isValid()||format.sampleRate()<8000||format.sampleRate()>192000||
+           format.channelCount()<1||format.channelCount()>8||pcm.isEmpty()||pcm.size()%2)return {};
+        int bytesPerSample=0;
+        switch(format.sampleFormat()){
+            case QAudioFormat::UInt8: bytesPerSample=1;break;
+            case QAudioFormat::Int16: bytesPerSample=2;break;
+            case QAudioFormat::Int32: case QAudioFormat::Float: bytesPerSample=4;break;
+            default:return {};
+        }
+        const qsizetype sourceFrames=pcm.size()/2;
+        const qsizetype outputFrames=qMax<qsizetype>(1,qRound64(double(sourceFrames)*format.sampleRate()/48000.0));
+        const qsizetype frameBytes=qsizetype(format.channelCount())*bytesPerSample;
+        if(outputFrames>192000||outputFrames*frameBytes>4*1024*1024)return {};
+        QByteArray result(outputFrames*frameBytes,'\\0');
+        auto sampleAt=[&](qsizetype frame)->double{
+            frame=qBound<qsizetype>(0,frame,sourceFrames-1);
+            return double(qFromLittleEndian<qint16>(reinterpret_cast<const uchar*>(pcm.constData()+frame*2)))/32768.0;
+        };
+        for(qsizetype i=0;i<outputFrames;++i){
+            const double position=double(i)*48000.0/format.sampleRate();
+            const qsizetype left=qMin<qsizetype>(qsizetype(position),sourceFrames-1);
+            const qsizetype right=qMin<qsizetype>(left+1,sourceFrames-1);
+            const double fraction=position-double(left);
+            const double value=qBound(-1.0,sampleAt(left)*(1.0-fraction)+sampleAt(right)*fraction,1.0);
+            uchar *frame=reinterpret_cast<uchar*>(result.data()+i*frameBytes);
+            for(int channel=0;channel<format.channelCount();++channel){
+                uchar *out=frame+channel*bytesPerSample;
+                switch(format.sampleFormat()){
+                    case QAudioFormat::UInt8:
+                        out[0]=uchar(qBound(0,int(qRound(value*127.0+128.0)),255));break;
+                    case QAudioFormat::Int16:
+                        qToLittleEndian<qint16>(qint16(qBound(-32768,int(qRound(value*32767.0)) ,32767)),out);break;
+                    case QAudioFormat::Int32:
+                        qToLittleEndian<qint32>(qint32(value*2147483647.0),out);break;
+                    case QAudioFormat::Float:{
+                        const float converted=float(value);std::memcpy(out,&converted,sizeof(converted));break;
+                    }
+                    default:return {};
+                }
+            }
+        }
+        return result;
+    }
     void queueCaptured(const QByteArray &bytes){
         capturePending+=bytes;
         if(capturePending.size()>AudioLimit*2)capturePending=capturePending.right(AudioLimit);
@@ -324,9 +369,23 @@ class Window : public QWidget {
         if(opusEnabled&&(modes&1)){opusDecoder=std::make_unique<camrelay::Decoder>();if(!opusDecoder->ok()){mediaError="Opus decoder unavailable";return false;}}
         if(opusEnabled&&(modes&4)){opusEncoder=std::make_unique<camrelay::Encoder>();if(!opusEncoder->ok()){mediaError="Opus encoder unavailable";return false;}}
         if(modes&1){
-            if(outputs->currentIndex()<0)return false;
-            auto d=outputDevices.at(outputs->currentIndex());if(!d.isFormatSupported(f))return false;
-            sink=std::make_unique<QAudioSink>(d,f);sink->setBufferSize(9600);sinkIo=sink->start();if(!sinkIo)return false;
+            if(outputs->currentIndex()<0||outputs->currentIndex()>=outputDevices.size()){
+                mediaError="No PC playback device is selected for the phone microphone";return false;
+            }
+            auto d=outputDevices.at(outputs->currentIndex());
+            sinkFormat=d.preferredFormat();
+            if(!sinkFormat.isValid()||sinkFormat.sampleRate()<8000||sinkFormat.sampleRate()>192000||
+               sinkFormat.channelCount()<1||sinkFormat.channelCount()>8||
+               (sinkFormat.sampleFormat()!=QAudioFormat::UInt8&&sinkFormat.sampleFormat()!=QAudioFormat::Int16&&
+                sinkFormat.sampleFormat()!=QAudioFormat::Int32&&sinkFormat.sampleFormat()!=QAudioFormat::Float)){
+                mediaError="The selected PC playback device reports an unsupported audio format";return false;
+            }
+            sink=std::make_unique<QAudioSink>(d,sinkFormat);
+            sink->setBufferSize(qMax(9600,sinkFormat.bytesForDuration(200000)));
+            sinkIo=sink->start();
+            if(!sinkIo){mediaError="Could not open PC playback device: "+d.description();sink.reset();return false;}
+            mediaInfo->setText(QString("Phone microphone: %1 · %2 Hz · %3 channel(s)")
+                .arg(d.description()).arg(sinkFormat.sampleRate()).arg(sinkFormat.channelCount()));
             pump.start(10);
         }
         if(modes&4){
@@ -459,8 +518,11 @@ class Window : public QWidget {
                 if(data.isEmpty()||data.size()>AudioLimit||data.size()%2!=0){disconnectClient();return;}
                 pcm=data;
             }
-            if(audioPending.size()+pcm.size()>AudioLimit)audioPending.clear();
-            audioPending+=pcm;return;
+            const QByteArray converted=convertMicPcm(pcm,sinkFormat);
+            if(converted.isEmpty()){disconnectClient();updateStatus("Could not convert phone microphone audio to the selected PC playback format");return;}
+            const qsizetype pendingLimit=qMax<qsizetype>(AudioLimit,sinkFormat.bytesForDuration(200000));
+            if(audioPending.size()+converted.size()>pendingLimit)audioPending.clear();
+            audioPending+=converted;return;
         }
         if(type==3 && (modes&2) && !h264Enabled && !data.isEmpty()){
             QBuffer buffer;buffer.setData(data);buffer.open(QIODevice::ReadOnly);
@@ -834,9 +896,12 @@ public:
                 queueCaptured(captured);
             }
 #endif
-            if(!sinkIo||audioPending.isEmpty())return;
-            auto n=qMin<qsizetype>(audioPending.size(),sink->bytesFree());n-=n%2;
-            if(n>0){auto written=sinkIo->write(audioPending.constData(),n);if(written>0)audioPending.remove(0,written);}
+            if(!sinkIo||audioPending.isEmpty()||!sinkFormat.isValid())return;
+            const qsizetype frameBytes=qsizetype(sinkFormat.channelCount())*
+                (sinkFormat.sampleFormat()==QAudioFormat::UInt8?1:
+                 sinkFormat.sampleFormat()==QAudioFormat::Int16?2:4);
+            auto n=qMin<qsizetype>(audioPending.size(),sink->bytesFree());n-=n%frameBytes;
+            if(n>0){auto written=sinkIo->write(audioPending.constData(),n);if(written>0)audioPending.remove(0,written-written%frameBytes);}
         });
         tray.setIcon(QApplication::windowIcon());
         auto *showAction=trayMenu.addAction("Open CamRelay");
