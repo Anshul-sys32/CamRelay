@@ -3,6 +3,7 @@
 #include <QtMultimedia>
 #include <QtEndian>
 #include <functional>
+#include <cstring>
 #include <memory>
 #include "discovery.h"
 #include "pairingqr.h"
@@ -381,7 +382,7 @@ class Window : public QWidget {
                 mediaError="The selected PC playback device reports an unsupported audio format";return false;
             }
             sink=std::make_unique<QAudioSink>(d,sinkFormat);
-            sink->setBufferSize(qMax(9600,sinkFormat.bytesForDuration(200000)));
+            sink->setBufferSize(int(qMax<qsizetype>(9600,sinkFormat.bytesForDuration(200000))));
             sinkIo=sink->start();
             if(!sinkIo){mediaError="Could not open PC playback device: "+d.description();sink.reset();return false;}
             mediaInfo->setText(QString("Phone microphone: %1 · %2 Hz · %3 channel(s)")
